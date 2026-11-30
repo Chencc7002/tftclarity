@@ -101,7 +101,12 @@ export function mountUnitScopeFilter({
       loadError = true;
     } finally {
       loadingUnits = false;
-      if (root.isConnected) render();
+      if (root.isConnected) {
+        const activeSearch = root.querySelector("[data-unit-scope-search]");
+        // Keep the focused search field (and any IME composition) intact while the catalog arrives.
+        if (activeSearch && activeSearch === root.ownerDocument?.activeElement) refreshPickerResults();
+        else render();
+      }
     }
   }
 
@@ -153,43 +158,88 @@ export function mountUnitScopeFilter({
     </div>`;
   }
 
-  function renderPickerBody() {
-    if (!pickerOpen) return "";
+  function renderPickerResults() {
     const query = normalizedQuery(searchQuery);
     const matched = (units ?? []).filter((unit) => unitMatchesQuery(unit, query));
     const visible = matched.slice(0, PICKER_VISIBLE_LIMIT);
     const includeFull = currentInclude.length >= MAX_UNITS_PER_LIST;
     const excludeFull = currentExclude.length >= MAX_UNITS_PER_LIST;
+    return loadingUnits
+      ? `<p class="unit-scope-picker-status">${escape(t("unitScopeLoadingUnits"))}</p>`
+      : loadError
+        ? `<p class="unit-scope-picker-status">${escape(t("unitScopeLoadError"))}</p>`
+        : visible.length
+          ? `<div class="unit-scope-grid">${visible.map((unit) => {
+            const label = localizedName(unit, unit.name ?? unit.apiName);
+            const isIncluded = currentInclude.includes(unit.apiName);
+            const isExcluded = currentExclude.includes(unit.apiName);
+            const disableInclude = pending || (!isIncluded && includeFull);
+            const disableExclude = pending || (!isExcluded && excludeFull);
+            const costBadge = Number.isFinite(Number(unit.cost)) ? `<small>${escape(t("unitScopeCost", { cost: Number(unit.cost) }))}</small>` : "";
+            return `<div class="unit-scope-option${isIncluded ? " is-include" : isExcluded ? " is-exclude" : ""}" data-unit-scope-option="${escape(unit.apiName)}">
+              <div class="unit-scope-option-meta">
+                ${assetThumb(unit.iconUrl, label, "unit-scope-option-icon", unit.fallbackIconUrl)}
+                <div class="unit-scope-option-label"><strong>${escape(label)}</strong>${costBadge}</div>
+              </div>
+              <div class="unit-scope-option-actions">
+                <button type="button" class="unit-scope-action is-include" data-unit-scope-toggle="include:${escape(unit.apiName)}" aria-pressed="${isIncluded ? "true" : "false"}"${disableInclude ? " disabled" : ""}>${escape(isIncluded ? t("unitScopeIncludedShort") : t("unitScopeIncludeShort"))}</button>
+                <button type="button" class="unit-scope-action is-exclude" data-unit-scope-toggle="exclude:${escape(unit.apiName)}" aria-pressed="${isExcluded ? "true" : "false"}"${disableExclude ? " disabled" : ""}>${escape(isExcluded ? t("unitScopeExcludedShort") : t("unitScopeExcludeShort"))}</button>
+              </div>
+            </div>`;
+          }).join("")}</div>${matched.length > visible.length ? `<p class="unit-scope-picker-more">${escape(t("unitScopeMoreMatches", { visible: visible.length, total: matched.length }))}</p>` : ""}`
+          : `<p class="unit-scope-picker-status">${escape(t("unitScopeNoMatches"))}</p>`;
+  }
+
+  function renderPickerBody() {
+    if (!pickerOpen) return "";
+    const placeholder = escape(t("unitScopeSearchPlaceholder"));
     return `<div class="unit-scope-picker" data-unit-scope-picker>
       <div class="unit-scope-picker-bar">
-        <input type="search" class="unit-scope-search" data-unit-scope-search value="${escape(searchQuery)}" placeholder="${escape(t("unitScopeSearchPlaceholder"))}" aria-label="${escape(t("unitScopeSearchPlaceholder"))}"${pending ? " disabled" : ""}>
+        <input type="search" class="unit-scope-search" data-unit-scope-search value="${escape(searchQuery)}" placeholder="${placeholder}" aria-label="${placeholder}" inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"${pending ? " disabled" : ""}>
         <span class="unit-scope-limit-hint">${escape(t("unitScopeLimitHint", { max: MAX_UNITS_PER_LIST }))}</span>
       </div>
-      ${loadingUnits
-        ? `<p class="unit-scope-picker-status">${escape(t("unitScopeLoadingUnits"))}</p>`
-        : loadError
-          ? `<p class="unit-scope-picker-status">${escape(t("unitScopeLoadError"))}</p>`
-          : visible.length
-            ? `<div class="unit-scope-grid">${visible.map((unit) => {
-              const label = localizedName(unit, unit.name ?? unit.apiName);
-              const isIncluded = currentInclude.includes(unit.apiName);
-              const isExcluded = currentExclude.includes(unit.apiName);
-              const disableInclude = pending || (!isIncluded && includeFull);
-              const disableExclude = pending || (!isExcluded && excludeFull);
-              const costBadge = Number.isFinite(Number(unit.cost)) ? `<small>${escape(t("unitScopeCost", { cost: Number(unit.cost) }))}</small>` : "";
-              return `<div class="unit-scope-option${isIncluded ? " is-include" : isExcluded ? " is-exclude" : ""}" data-unit-scope-option="${escape(unit.apiName)}">
-                <div class="unit-scope-option-meta">
-                  ${assetThumb(unit.iconUrl, label, "unit-scope-option-icon", unit.fallbackIconUrl)}
-                  <div class="unit-scope-option-label"><strong>${escape(label)}</strong>${costBadge}</div>
-                </div>
-                <div class="unit-scope-option-actions">
-                  <button type="button" class="unit-scope-action is-include" data-unit-scope-toggle="include:${escape(unit.apiName)}" aria-pressed="${isIncluded ? "true" : "false"}"${disableInclude ? " disabled" : ""}>${escape(isIncluded ? t("unitScopeIncludedShort") : t("unitScopeIncludeShort"))}</button>
-                  <button type="button" class="unit-scope-action is-exclude" data-unit-scope-toggle="exclude:${escape(unit.apiName)}" aria-pressed="${isExcluded ? "true" : "false"}"${disableExclude ? " disabled" : ""}>${escape(isExcluded ? t("unitScopeExcludedShort") : t("unitScopeExcludeShort"))}</button>
-                </div>
-              </div>`;
-            }).join("")}</div>${matched.length > visible.length ? `<p class="unit-scope-picker-more">${escape(t("unitScopeMoreMatches", { visible: visible.length, total: matched.length }))}</p>` : ""}`
-            : `<p class="unit-scope-picker-status">${escape(t("unitScopeNoMatches"))}</p>`}
+      <div class="unit-scope-results" data-unit-scope-results>${renderPickerResults()}</div>
     </div>`;
+  }
+
+  function toggleScopeUnit(mode, apiName) {
+    if (!apiName) return;
+    let nextInclude = [...currentInclude];
+    let nextExclude = [...currentExclude];
+    if (mode === "include") {
+      if (nextInclude.includes(apiName)) {
+        nextInclude = nextInclude.filter((id) => id !== apiName);
+      } else if (nextInclude.length < MAX_UNITS_PER_LIST) {
+        nextExclude = nextExclude.filter((id) => id !== apiName);
+        nextInclude.push(apiName);
+      }
+    } else if (mode === "exclude") {
+      if (nextExclude.includes(apiName)) {
+        nextExclude = nextExclude.filter((id) => id !== apiName);
+      } else if (nextExclude.length < MAX_UNITS_PER_LIST) {
+        nextInclude = nextInclude.filter((id) => id !== apiName);
+        nextExclude.push(apiName);
+      }
+    }
+    applyChange(nextInclude, nextExclude);
+  }
+
+  function bindResultButtons() {
+    root.querySelectorAll("[data-unit-scope-toggle]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const [mode, apiName] = String(button.dataset.unitScopeToggle ?? "").split(":");
+        toggleScopeUnit(mode, apiName);
+      });
+    });
+  }
+
+  // Only the result list is replaced while typing. The <input> element is never
+  // re-created so mobile IME composition (pinyin, voice, autocorrect) stays intact.
+  function refreshPickerResults() {
+    const container = root.querySelector("[data-unit-scope-results]");
+    if (!container) return;
+    container.innerHTML = renderPickerResults();
+    bindResultButtons();
   }
 
   function render() {
@@ -253,41 +303,22 @@ export function mountUnitScopeFilter({
       });
     });
 
-    root.querySelectorAll("[data-unit-scope-toggle]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const [mode, apiName] = String(button.dataset.unitScopeToggle ?? "").split(":");
-        if (!apiName) return;
-        let nextInclude = [...currentInclude];
-        let nextExclude = [...currentExclude];
-        if (mode === "include") {
-          if (nextInclude.includes(apiName)) {
-            nextInclude = nextInclude.filter((id) => id !== apiName);
-          } else if (nextInclude.length < MAX_UNITS_PER_LIST) {
-            nextExclude = nextExclude.filter((id) => id !== apiName);
-            nextInclude.push(apiName);
-          }
-        } else if (mode === "exclude") {
-          if (nextExclude.includes(apiName)) {
-            nextExclude = nextExclude.filter((id) => id !== apiName);
-          } else if (nextExclude.length < MAX_UNITS_PER_LIST) {
-            nextInclude = nextInclude.filter((id) => id !== apiName);
-            nextExclude.push(apiName);
-          }
-        }
-        applyChange(nextInclude, nextExclude);
-      });
-    });
+    bindResultButtons();
 
     const searchInput = root.querySelector("[data-unit-scope-search]");
+    let composing = false;
+    searchInput?.addEventListener("compositionstart", () => {
+      composing = true;
+    });
+    searchInput?.addEventListener("compositionend", (event) => {
+      composing = false;
+      searchQuery = event.target.value;
+      refreshPickerResults();
+    });
     searchInput?.addEventListener("input", (event) => {
       searchQuery = event.target.value;
-      const cursor = event.target.selectionStart ?? searchQuery.length;
-      render();
-      const restored = root.querySelector("[data-unit-scope-search]");
-      if (restored) {
-        restored.focus();
-        try { restored.setSelectionRange(cursor, cursor); } catch {}
-      }
+      if (composing || event.isComposing) return;
+      refreshPickerResults();
     });
   }
 

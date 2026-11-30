@@ -1,4 +1,7 @@
 .unit-scope-filter {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
   margin: 12px 0;
   padding: 10px 12px;
   border: 1px solid var(--line, #dce2d6);
@@ -182,6 +185,8 @@
 
 .unit-scope-search {
   flex: 1 1 200px;
+  box-sizing: border-box;
+  min-width: 0;
   min-height: 32px;
   padding: 4px 10px;
   border-radius: 8px;
@@ -308,4 +313,41 @@
   margin: 0;
   font-size: 11px;
   color: var(--muted, #6a736e);
+}
+
+.unit-scope-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Mobile: 16px inputs prevent iOS focus-zoom (which pushed the panel sideways),
+   and the picker/list stay inside the viewport width. */
+@media (max-width: 600px) {
+  .unit-scope-search {
+    flex: 1 1 100%;
+    min-height: 40px;
+    font-size: 16px;
+  }
+
+  .unit-scope-limit-hint {
+    flex: 1 1 100%;
+  }
+
+  .unit-scope-grid {
+    grid-template-columns: minmax(0, 1fr);
+    max-height: 280px;
+  }
+
+  .unit-scope-action {
+    min-height: 32px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .unit-scope-preset {
+    flex-direction: column;
+    align-items: stretch;
+  }
 }
