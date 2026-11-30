@@ -126,6 +126,25 @@ test("match review refresh includes Pool accounts and matrix points expose touch
   );
 });
 
+test("every quick-query text field attaches a dropdown picker with mobile-friendly inputs", () => {
+  const picker = ui("champion-picker.js");
+  const quickCss = ui("quick-tools.css");
+  assert.match(picker, /export function attachEntityPicker/);
+  assert.match(picker, /export function attachChampionPicker/);
+  assert.match(appJs, /import \{ attachEntityPicker \} from "\.\/champion-picker\.js"/);
+  assert.match(appJs, /attachQuickTaskPickers\(\);/);
+  assert.match(appJs, /catalogEntries\(season, "item"\)/);
+  assert.match(appJs, /type: "trait"/);
+  assert.match(appJs, /entityIds\[fieldKey\] = input\.dataset\.entityId/);
+  for (const field of ["champion", "item", "item1", "item2", "trait", "itemCategory", "specialCategory"]) {
+    assert.match(appJs, new RegExp(`\\b${field}: \\{ kind:`));
+  }
+  for (const key of ["itemList", "traitNoMatch", "categoryNoMatch", "pickerMoreHint"]) {
+    assert.equal((i18n.match(new RegExp(`${key}:`, "g")) ?? []).length, 2);
+  }
+  assert.match(quickCss, /\.quick-task-field input \{ font-size:16px/);
+});
+
 test("desktop UI exposes the responsive AppShell structure", () => {
   assert.match(indexHtml, /<title>TFTClarity｜云顶之弈 AI数据检索<\/title>/);
   assert.match(indexHtml, /<meta name="description" content="TFTClarity 是面向云顶之弈的 AI 数据检索助手/);

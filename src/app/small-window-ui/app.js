@@ -1,6 +1,6 @@
 import { catalogEntries, hydrateComparisonPortraits } from "./answer-comparison.js";
 import { hydrateInlineEntityIcons } from "./inline-entity-icons.js";
-import { attachChampionPicker } from "./champion-picker.js";
+import { attachEntityPicker } from "./champion-picker.js";
 import { AppShell, TitleBar } from "./app-shell.js";
 import { mountEmblemRankings } from "./emblem-rankings.js";
 import { mountUnitScopeFilter } from "./unit-scope-filter.js";
@@ -901,10 +901,44 @@ const QUICK_TASK_FIELD_DEFINITIONS = {
   specialCategory: { labelKey: "quickFieldSpecialCategory", placeholderKey: "quickFieldSpecialCategoryPlaceholder", required: true }
 };
 
-let disposeChampionPicker;
+const QUICK_TASK_PICKERS = {
+  champion: { kind: "champion", idAttr: "championId" },
+  item: { kind: "item", idAttr: "entityId" },
+  item1: { kind: "item", idAttr: "entityId" },
+  item2: { kind: "item", idAttr: "entityId" },
+  trait: { kind: "trait", idAttr: null },
+  itemCategory: { kind: "category", idAttr: null, optionsKey: "itemCategory" },
+  specialCategory: { kind: "category", idAttr: null, optionsKey: "specialCategory" }
+};
+
+const QUICK_TASK_CATEGORY_OPTIONS = {
+  itemCategory: { "zh-CN": ["神器", "普通", "纹章"], "en-US": ["Artifact", "Standard", "Emblem"] },
+  specialCategory: { "zh-CN": ["神器", "光明装备"], "en-US": ["Artifact", "Radiant"] }
+};
+
+function quickTaskCategoryOptions(optionsKey) {
+  const locale = getLocale().startsWith("zh") ? "zh-CN" : "en-US";
+  return (QUICK_TASK_CATEGORY_OPTIONS[optionsKey]?.[locale] ?? []).map((label) => ({ apiName: label, name: label }));
+}
+
+async function loadQuickTaskTraits(season) {
+  const locale = getLocale();
+  const params = new URLSearchParams({ type: "trait", seasonContextId: season, limit: "200", locale });
+  const response = await fetch(`/api/entity-catalog?${params.toString()}`);
+  if (!response.ok) throw new Error("trait catalog unavailable");
+  const payload = await response.json();
+  if (!Array.isArray(payload.items)) throw new Error("trait catalog invalid");
+  return payload.items;
+}
+
+let disposeQuickTaskPickers = [];
+function disposeQuickTaskFieldPickers() {
+  for (const dispose of disposeQuickTaskPickers) dispose();
+  disposeQuickTaskPickers = [];
+}
+
 function closeQuickTaskForm({ focus = false } = {}) {
-  disposeChampionPicker?.();
-  disposeChampionPicker = null;
+  disposeQuickTaskFieldPickers();
   voiceInput.cancel({ silent: true });
   activeQuickTask = null;
   quickTaskForm.hidden = true;
@@ -914,9 +948,38 @@ function closeQuickTaskForm({ focus = false } = {}) {
   if (focus) queryInput.focus();
 }
 
+function attachQuickTaskPickers() {
+  const seasonId = () => shellEl.dataset.seasonContextId;
+  for (const input of quickTaskFields.querySelectorAll("[data-quick-field]")) {
+    const config = QUICK_TASK_PICKERS[input.dataset.quickField];
+    if (!config) continue;
+    const common = { kind: config.kind, idAttr: config.idAttr, name: localizedName, t };
+    if (config.kind === "champion") {
+      disposeQuickTaskPickers.push(attachEntityPicker(input, {
+        ...common, season: seasonId, load: (season) => catalogEntries(season, "unit")
+      }));
+    } else if (config.kind === "item") {
+      const itemName = (entry) => (getLocale().startsWith("en")
+        ? (entry.enName ?? entry.aliases?.find((alias) => /^[A-Za-z][A-Za-z '\-]+$/u.test(alias)) ?? entry.name)
+        : (entry.zhName ?? entry.name));
+      disposeQuickTaskPickers.push(attachEntityPicker(input, {
+        ...common, name: itemName, season: seasonId, load: (season) => catalogEntries(season, "item")
+      }));
+    } else if (config.kind === "trait") {
+      disposeQuickTaskPickers.push(attachEntityPicker(input, {
+        ...common, season: seasonId, load: loadQuickTaskTraits
+      }));
+    } else {
+      const options = quickTaskCategoryOptions(config.optionsKey);
+      disposeQuickTaskPickers.push(attachEntityPicker(input, {
+        ...common, season: null, load: async () => options
+      }));
+    }
+  }
+}
+
 function openQuickTaskForm(task) {
-  disposeChampionPicker?.();
-  disposeChampionPicker = null;
+  disposeQuickTaskFieldPickers();
   activeQuickTask = task;
   queryInput.value = "";
   queryInput.setCustomValidity("");
@@ -930,36 +993,32 @@ function openQuickTaskForm(task) {
         <span data-i18n="${field.labelKey}">${escapeHtml(t(field.labelKey))}${field.required ? `<b aria-hidden="true">*</b>` : ""}</span>
         <input type="text" name="quick-${escapeHtml(valueKey)}" data-quick-field="${escapeHtml(valueKey)}"
           data-i18n-placeholder="${field.placeholderKey}" placeholder="${escapeHtml(t(field.placeholderKey))}"
-          autocomplete="off" spellcheck="false"${field.required ? " required" : ""}>
+          autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next"${field.required ? " required" : ""}>
       </label>
     `;
   }).join("");
   quickTaskForm.hidden = false;
   form.classList.add("quick-task-form-active");
-  const champion = quickTaskFields.querySelector('[data-quick-field="champion"]');
-  if (champion) {
-    disposeChampionPicker = attachChampionPicker(champion, {
-      season: () => shellEl.dataset.seasonContextId,
-      load: season => catalogEntries(season, "unit"),
-      name: localizedName, t
-    });
-  }
+  attachQuickTaskPickers();
   quickTaskFields.querySelector("input")?.focus();
 }
 
 function quickTaskQuery(task) {
   const values = {};
+  const entityIds = {};
   for (const input of quickTaskFields.querySelectorAll("[data-quick-field]")) {
-    values[input.dataset.quickField] = input.value.trim();
+    const fieldKey = input.dataset.quickField;
+    values[fieldKey] = input.value.trim();
+    if (input.dataset.championId) entityIds[fieldKey] = input.dataset.championId;
+    else if (input.dataset.entityId) entityIds[fieldKey] = input.dataset.entityId;
     if (!input.reportValidity()) return null;
   }
   const templateKey = task.optionalQueryTemplateKey && values.item2
     ? task.optionalQueryTemplateKey
     : task.queryTemplateKey;
-  const championId = quickTaskFields.querySelector("[data-champion-id]")?.dataset.championId;
   return {
     query: t(templateKey, values),
-    values: championId ? { ...values, champion: championId } : values
+    values: { ...values, ...entityIds }
   };
 }
 
