@@ -145,6 +145,27 @@ function confirmedEntityCatalogAction(request, availableToolNames, ledger) {
   };
 }
 
+function redundantEntityConfirmationErrors(action, request, ledger) {
+  if (action?.type !== "ask_user") return [];
+  const confirmation = entityConfirmationContext(request);
+  const candidate = confirmation?.candidates?.[0];
+  if (!confirmation || !candidate || !hasConfirmedEntityResolution(ledger, confirmation)) return [];
+  const missingField = confirmation.entityType === "unit"
+    ? "unit"
+    : confirmation.entityType === "item"
+      ? "item"
+      : "trait";
+  const question = String(action.question ?? "");
+  const mentionsConfirmed = [confirmation.inputName, candidate.name, candidate.apiName]
+    .filter(Boolean)
+    .some((token) => question.includes(String(token)));
+  const missingMatches = Array.isArray(action.missingFields) && action.missingFields.includes(missingField);
+  if (!mentionsConfirmed && !missingMatches && action.reasonCode !== "ambiguous_entity") return [];
+  return [
+    `The user already confirmed ${candidate.name} (${candidate.apiName}) for ${confirmation.inputName} and current entity_catalog_query evidence resolved it.`
+  ];
+}
+
 function pendingEntityConfirmation(ledger, request = {}) {
   const entries = ledger.snapshot().entries;
   for (let entryIndex = entries.length - 1; entryIndex >= 0; entryIndex -= 1) {
@@ -1851,6 +1872,28 @@ export class ReactLoop {
         });
         if (state.consecutiveNoProgress >= budget.maxConsecutiveNoProgress) {
           return terminateForNoProgress("unnecessary_equipment_item_clarification");
+        }
+        continue;
+      }
+
+      const redundantConfirmationErrors = redundantEntityConfirmationErrors(action, request, ledger);
+      if (redundantConfirmationErrors.length) {
+        const confirmation = entityConfirmationContext(request);
+        const candidate = confirmation?.candidates?.[0];
+        state.recordObservation({
+          type: "decision_rejected",
+          actionType: "ask_user",
+          errors: redundantConfirmationErrors,
+          repairInstruction: `The user already confirmed ${candidate?.name ?? ""} (${candidate?.apiName ?? ""}) for ${confirmation?.inputName ?? ""}, and current entity_catalog_query evidence already resolved it. Do NOT ask for confirmation again and never expose internal apiName in user-facing text. Immediately call the next data tool to answer the original user request: ${confirmation?.originalInput ?? currentTurnUserText(request)}`
+        }, { progress: false });
+        emit("decision_rejected", {
+          iteration: state.decisions.length,
+          code: "redundant_entity_confirmation",
+          errors: redundantConfirmationErrors,
+          repairable: true
+        });
+        if (state.consecutiveNoProgress >= budget.maxConsecutiveNoProgress) {
+          return terminateForNoProgress("redundant_entity_confirmation");
         }
         continue;
       }

@@ -4,6 +4,11 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { akaliSelection, selectedEntityConfirmation } from "../src/react/entity-confirmation.js";
 import { createReactDecisionProvider } from "../src/react/react-decision-provider.js";
+import { queryEntityCatalog } from "../src/domain/tft/entity-catalog-query.js";
+import { ReactLoop } from "../src/react/react-loop.js";
+import { createStructuredToolDefinitions } from "../src/agent/tools/definitions.js";
+import { ToolRegistry } from "../src/agent/tools/registry.js";
+import { ToolExecutor } from "../src/agent/tools/executor.js";
 
 const candidates = [{ apiName: "First", name: "娜美" }, { apiName: "Second", name: "卡尔玛" }];
 test("Akali qualifiers, scoped choices and quoted replies retain distinct variant identities", () => {
@@ -135,4 +140,108 @@ test("confirmation normalization preserves icons and buttons keep their candidat
   assert.match(html, /data-candidate-index="0"/u);
   assert.match(html, /卡兹克/u);
   assert.doesNotMatch(h.context.renderEntityCandidates([{ confirmation: true, label: "未知装备" }]), /<img/u);
+});
+
+test("selectedEntityConfirmation accepts button-substituted original input and queryEntityCatalog resolves emblem 转/转职 shorthand", () => {
+  const substituted = "卡尔玛已有羊刀，剩下两件只要普通装备";
+  assert.equal(selectedEntityConfirmation(substituted, bridge)?.candidates?.[0]?.apiName, "Second");
+
+  const catalog = {
+    units: [],
+    traits: [],
+    items: [
+      { apiName: "DA_Oceansong19_Emblem", zhName: "海之歌纹章", category: "emblem", current: true, obtainable: true },
+      { apiName: "DA_Jazz19_Emblem", zhName: "爵士乐纹章", category: "emblem", current: true, obtainable: true }
+    ]
+  };
+  const shorthandRes = queryEntityCatalog({
+    catalog,
+    input: { entityType: "item", filters: { names: ["海之歌转", "海之歌转职", "爵士乐转"] } }
+  });
+  assert.deepEqual(
+    shorthandRes.resolution.requests.map((entry) => [entry.inputName, entry.status, entry.candidates[0]?.apiName]),
+    [
+      ["海之歌转", "resolved", "DA_Oceansong19_Emblem"],
+      ["海之歌转职", "resolved", "DA_Oceansong19_Emblem"],
+      ["爵士乐转", "resolved", "DA_Jazz19_Emblem"]
+    ]
+  );
+});
+
+test("ReactLoop rejects redundant ask_user for an already-confirmed entity and repairs to continue", async () => {
+  const registry = new ToolRegistry(createStructuredToolDefinitions());
+  const toolExecutor = new ToolExecutor({ registry });
+  let decisionCalls = 0;
+  const rejectedCodes = [];
+  const loop = new ReactLoop({
+    registry,
+    toolExecutor,
+    decisionProvider: async () => {
+      decisionCalls += 1;
+      if (decisionCalls <= 2) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "ask_user",
+            question: "“海之歌转”对应的装备是“海之歌纹章（DA_Oceansong19_Emblem）”吗？请确认。",
+            missingFields: ["item"],
+            reasonCode: "ambiguous_entity"
+          }
+        };
+      }
+      return {
+        action: {
+          schemaVersion: "react-action.v1",
+          type: "finish",
+          answer: "已确认海之歌纹章。",
+          evidenceIds: ["ev-1"],
+          reasonCode: "sufficient_evidence",
+          narrative: null
+        }
+      };
+    },
+    handlers: {
+      entity_catalog_query: async (input) => ({
+        type: "entity_catalog_results",
+        source: "official_tft_catalog",
+        updatedAt: "2026-12-01T00:00:00Z",
+        entityType: input.entityType,
+        resolution: {
+          mode: "exact_alias",
+          requests: [{
+            inputName: "海之歌纹章",
+            normalizedName: "海之歌纹章",
+            status: "resolved",
+            candidates: [{ apiName: "DA_Oceansong19_Emblem", name: "海之歌纹章" }]
+          }]
+        },
+        results: [{ apiName: "DA_Oceansong19_Emblem", name: "海之歌纹章", category: "emblem", current: true }],
+        total: 1
+      })
+    }
+  });
+
+  const result = await loop.run({
+    input: "派克带海之歌纹章表现怎么样？其他两件出什么",
+    bridgeContext: {
+      pendingClarification: {
+        confirmationContext: {
+          type: "entity_candidate",
+          entityType: "item",
+          inputName: "海之歌转",
+          originalInput: "派克带海之歌转表现怎么样？其他两件出什么",
+          candidates: [{ apiName: "DA_Oceansong19_Emblem", name: "海之歌纹章" }]
+        }
+      }
+    }
+  }, {
+    createEvidenceId: () => "ev-1",
+    onEvent: (event) => {
+      if (event.type === "decision_rejected") rejectedCodes.push(event.data?.code);
+    }
+  });
+
+  assert.ok(rejectedCodes.includes("redundant_entity_confirmation"));
+  assert.notEqual(result.status, "clarification_required");
+  assert.equal(decisionCalls, 3);
 });

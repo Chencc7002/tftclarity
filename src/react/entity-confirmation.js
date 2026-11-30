@@ -53,7 +53,13 @@ export function selectedEntityConfirmation(text, bridgeContext) {
   if (variant?.apiName && candidates.some(candidate => candidate.apiName === variant.apiName)) {
     return { ...context, candidates: [akaliForm(variant.apiName)] };
   }
-  const matches = candidates.filter(candidate => candidate.name === input);
+  const originalInput = String(context.originalInput ?? "").trim();
+  const inputName = String(context.inputName ?? "").trim();
+  const matches = candidates.filter((candidate) => (
+    candidate.name === input
+    || (originalInput && inputName && originalInput.includes(inputName)
+      && originalInput.replaceAll(inputName, candidate.name).trim() === input)
+  ));
   const selected = matches.length === 1 ? matches[0]
     : candidates.length === 1 && AFFIRMATIVE.test(input) ? candidates[0] : null;
   if (!selected || !context.entityType) return null;

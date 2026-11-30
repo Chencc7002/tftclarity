@@ -34,6 +34,27 @@ function canonicalApiName(record, entityType) {
     : String(record?.apiName ?? "");
 }
 
+function derivedEmblemAliases(record, entityType) {
+  if (entityType !== "item") return [];
+  const rawNames = [
+    record?.preferredDisplayName,
+    record?.shortName,
+    record?.zhName,
+    record?.displayName,
+    record?.name,
+    ...(record?.aliases ?? [])
+  ].filter(Boolean).map(String);
+  const derived = [];
+  for (const name of rawNames) {
+    const match = /^(.{1,12}?)(?:纹章|徽章)$/u.exec(name.trim());
+    if (!match) continue;
+    const stem = match[1].trim();
+    if (!stem) continue;
+    derived.push(`${stem}转`, `${stem}转职`);
+  }
+  return derived;
+}
+
 function recordAliases(record, entityType) {
   return [
     canonicalApiName(record, entityType),
@@ -43,7 +64,8 @@ function recordAliases(record, entityType) {
     record?.zhName,
     record?.displayName,
     record?.name,
-    ...(record?.aliases ?? [])
+    ...(record?.aliases ?? []),
+    ...derivedEmblemAliases(record, entityType)
   ].filter(Boolean).map(String);
 }
 
