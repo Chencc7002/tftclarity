@@ -20,7 +20,7 @@ const SKIP_ANCESTOR_SELECTOR = [
   ".unit-scope-filter"
 ].join(",");
 const ICON_BEARING_HEADER_SELECTOR = ".card-head, header";
-const PROSE_DEDUP_CONTAINER_SELECTOR = ".generated-conclusion, .conclusion-card, .chat-model-conclusion, .comparison-summary, .summary";
+const PROSE_DEDUP_CONTAINER_SELECTOR = ".generated-conclusion, .conclusion-card, .chat-model-conclusion, .chat-core-interpretation, .comparison-summary, .summary";
 const BUILD_COMBO_SEPARATOR = /^\s*[+/＋]\s*$/u;
 
 function escapeRegex(value) {

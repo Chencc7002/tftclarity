@@ -42,3 +42,26 @@ test("equipment conclusions render three ordered responsive sections without a d
   }
 });
 
+test("compact conclusion layout surfaces claim + concise evidence bullets + single caution and collapses extras", () => {
+  const app = read("app.js");
+  const css = read("styles.css");
+  const i18n = read("i18n.js");
+  const icons = read("inline-entity-icons.js");
+  assert.match(app, /function buildCompactConclusionViewModel\(/u);
+  assert.match(app, /function renderCompactConclusionHtml\(/u);
+  assert.match(app, /data-conclusion-compact/u);
+  assert.match(css, /\.conclusion-claim\b/u);
+  assert.match(css, /\.conclusion-evidence-list\b/u);
+  assert.match(css, /\.conclusion-caution\b/u);
+  assert.match(css, /\.conclusion-more\b/u);
+  assert.match(icons, /\.chat-core-interpretation/u);
+  for (const key of [
+    "conclusionClaimLabel",
+    "conclusionEvidenceLabel",
+    "conclusionRiskLabel",
+    "conclusionMoreDetails"
+  ]) {
+    assert.equal((i18n.match(new RegExp(`${key}:`, "gu")) ?? []).length, 2);
+  }
+});
+

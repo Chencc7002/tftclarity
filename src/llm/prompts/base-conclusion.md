@@ -61,6 +61,12 @@
 
 `status` 只能是 `ok` 或 `insufficient_evidence`。`status=ok` 时必须覆盖全部 `requiredAnswerDimensions`，且 `missingDimensions`/`missingEvidence` 为空。`allowedAnswerDimensions` 是本次合同允许回答的完整维度集合；可以回答其中未列入 `requiredAnswerDimensions` 的可选维度，但仍必须提供满足该维度要求的证据。不得输出允许集合之外的维度。证据不足时必须返回 `insufficient_evidence`，列明已经回答和缺失的必答维度，并在 `missingEvidence` 中给出每个缺失维度需要的证据类型；不得用其他维度替代。`riskNotice` 没有风险时为 `null`，有风险时为简短字符串。
 
-所有用户可见文案不设固定字数区间或总字数上限，但必须尽量简洁：先写结论，只保留影响判断的证据，不重复同一指标、装备作用或风险说明。
+所有用户可见文案必须按“**一句话论点 + 精简论据**”的风格组织，让玩家第一眼看懂结论和依据：
+- `headline`：1 句直接论点（首选/结论 + 核心定性，尽量 ≤ 35 字，不堆砌全部四项指标）。
+- `summary`：极简 1 句补充（尽量 ≤ 30 字），严禁复述 `headline` 或下方 `reasons` 的数据。
+- `reasons`：尽量合并为 **2–3 条短论据**（每条尽量 ≤ 50 字），直接写“判断 + 决定性数字”，不要逐个候选报流水账，也不要把同一低样本提醒拆成多条重复说。
+- `alternatives`：仅在存在有价值的次选或情境项时输出 **最多 1 条短句**（不重复 `reasons` 已详细比较的装备），无额外备选时返回 `[]`。
+- `nextAction`：极简 1 句可执行建议（≤ 25 字）。
+- `riskNotice`：无风险时为 `null`，有风险时浓缩为 1 句短提醒（≤ 35 字），不要把风险在 `summary`、`reasons` 和 `riskNotice` 中反复复述三遍。
 
 `addressedDimensions` 必须与 `reasons` 和 `alternatives` 中实际出现的不同 `dimension` 完全一致。每个已回答维度至少要有一条带对应 Evidence ID 的 `reasons` 或 `alternatives`；不得只在 `summary`、`nextAction` 或 `riskNotice` 中提到该维度。只有当 `sample_risk` 出现在本次合同的 `requiredAnswerDimensions` 中时才必须回答；如果回答了可选的 `sample_risk`，即使风险已写入 `riskNotice`，仍必须保留一条 `dimension="sample_risk"` 的结构化条目并绑定样本证据。

@@ -1916,6 +1916,7 @@ function feedbackReasonPicker(target, cardIndex = null) {
         </select>
       </label>
       <button type="button" class="feedback-reason-submit" data-feedback-reason-submit="${target}">${t("feedbackReasonSend")}</button>
+      <button type="button" class="feedback-detail-trigger" data-open-feedback-for-query="${target}"${cardAttribute}>${t("feedbackDetailAction")}</button>
     </div>
   `;
 }
@@ -2653,6 +2654,82 @@ const EQUIPMENT_CONCLUSION_RESULT_TYPES = new Set([
   "unit_best_3_items"
 ]);
 
+function buildCompactConclusionViewModel(content) {
+  if (!content || typeof content !== "object") return null;
+  const clean = (value) => String(value ?? "").trim();
+  const seen = new Set();
+  const uniquePush = (list, text) => {
+    const normalized = clean(text);
+    if (!normalized || seen.has(normalized)) return false;
+    seen.add(normalized);
+    list.push(normalized);
+    return true;
+  };
+  const claim = clean(content.headline) || clean(content.summary);
+  if (claim) seen.add(claim);
+
+  const allReasons = Array.isArray(content.reasons) ? content.reasons : [];
+  const primaryReasons = [];
+  const riskReasons = [];
+  for (const entry of allReasons) {
+    const text = clean(entry?.text);
+    if (!text) continue;
+    if (entry?.dimension === "sample_risk") riskReasons.push(text);
+    else primaryReasons.push(text);
+  }
+
+  const riskText = clean(content.riskNotice) || riskReasons[0] || "";
+  if (riskText) seen.add(riskText);
+
+  const maxPrimary = riskText ? 2 : 3;
+  const evidence = [];
+  const extraDetails = [];
+  for (const text of primaryReasons) {
+    if (evidence.length < maxPrimary) uniquePush(evidence, text);
+    else uniquePush(extraDetails, text);
+  }
+  if (!evidence.length && clean(content.summary)) {
+    uniquePush(evidence, content.summary);
+  }
+
+  const alternatives = [];
+  for (const entry of (content.alternatives ?? [])) {
+    uniquePush(alternatives, entry?.text);
+  }
+  const nextAction = clean(content.nextAction);
+  if (nextAction && !seen.has(nextAction)) {
+    seen.add(nextAction);
+  }
+  const hasDistinctNextAction = Boolean(nextAction && nextAction !== claim);
+
+  return {
+    claim,
+    evidence,
+    risk: riskText,
+    alternatives,
+    extraReasons: extraDetails,
+    nextAction: hasDistinctNextAction ? nextAction : ""
+  };
+}
+
+function renderCompactConclusionHtml(content, { missingDimensions = "" } = {}) {
+  const vm = buildCompactConclusionViewModel(content);
+  if (!vm) return "";
+  const extraCount = vm.alternatives.length + vm.extraReasons.length + (vm.nextAction ? 1 : 0);
+  const moreItems = [
+    ...vm.extraReasons.map((text) => `<li>${escapeHtml(text)}</li>`),
+    ...vm.alternatives.map((text) => `<li><strong>${escapeHtml(t("alternatives"))}：</strong>${escapeHtml(text)}</li>`),
+    ...(vm.nextAction ? [`<li><strong>${escapeHtml(t("nextAction"))}：</strong>${escapeHtml(vm.nextAction)}</li>`] : [])
+  ].join("");
+  return `<div class="conclusion-compact" data-conclusion-compact>
+    ${vm.claim ? `<div class="conclusion-claim"><span class="conclusion-claim-tag">${escapeHtml(t("conclusionClaimLabel"))}</span><p class="conclusion-claim-text">${escapeHtml(vm.claim)}</p></div>` : ""}
+    ${vm.evidence.length ? `<div class="conclusion-evidence-block"><span class="conclusion-block-label">${escapeHtml(t("conclusionEvidenceLabel"))}</span><ul class="conclusion-evidence-list">${vm.evidence.map((text) => `<li>${escapeHtml(text)}</li>`).join("")}</ul></div>` : ""}
+    ${missingDimensions ? `<div class="conclusion-missing"><strong>${escapeHtml(t("conclusionMissingDimensions"))}</strong><span>${escapeHtml(missingDimensions)}</span></div>` : ""}
+    ${vm.risk ? `<div class="conclusion-caution"><strong>${escapeHtml(t("conclusionRiskLabel"))}</strong><span>${escapeHtml(vm.risk)}</span></div>` : ""}
+    ${extraCount ? `<details class="conclusion-more"><summary>${escapeHtml(t("conclusionMoreDetails", { count: extraCount }))}</summary><ul>${moreItems}</ul></details>` : ""}
+  </div>`;
+}
+
 function equipmentConclusionViewModel(data, content) {
   if (!EQUIPMENT_CONCLUSION_RESULT_TYPES.has(data?.type) || !content) return null;
   const entries = [...(content.reasons ?? []), ...(content.alternatives ?? [])];
@@ -2738,15 +2815,9 @@ function generatedConclusionCard(data) {
   }
   return `<section class="generated-conclusion${observed ? " observed" : ""}" data-conclusion-status="${observed ? "observed" : "generated"}">
     <div class="conclusion-head"><strong>${t("dataInterpretation")}</strong><span>${observed ? t("observedConclusion") : conclusion.cached ? t("cachedConclusion") : t("generatedFromEvidence")}</span></div>
-    <h3>${escapeHtml(content.headline)}</h3>
-    <p>${escapeHtml(content.summary)}</p>
-    ${missingDimensions ? `<div class="conclusion-missing"><strong>${t("conclusionMissingDimensions")}</strong><span>${escapeHtml(missingDimensions)}</span></div>` : ""}
-    ${reasons ? `<ul>${reasons}</ul>` : ""}
-    ${alternatives ? `<details><summary>${t("alternatives")}</summary><ul>${alternatives}</ul></details>` : ""}
+    ${renderCompactConclusionHtml(content, { missingDimensions })}
     ${supportingEvidence ? `<details class="conclusion-supporting-evidence"><summary>${t("staticEvidence")}</summary><ul>${supportingEvidence}</ul></details>` : ""}
     ${observedWarning}
-    ${content.nextAction ? `<div class="conclusion-action"><strong>${t("nextAction")}</strong><span>${escapeHtml(content.nextAction)}</span></div>` : ""}
-    ${content.riskNotice ? `<div class="conclusion-risk">${escapeHtml(content.riskNotice)}</div>` : ""}
     <div class="conclusion-footer"><small>${escapeHtml(conclusion.model ?? "LLM")} · ${formatNumber(conclusion.latencyMs ?? 0)}ms</small><div class="result-feedback" data-explanation-feedback-group><button type="button" class="feedback-button${feedback === "good" ? " selected" : ""}" data-explanation-feedback="good">${t("explanationHelpful")}</button><button type="button" class="feedback-button${feedback === "bad" ? " selected" : ""}" data-explanation-feedback="bad">${t("explanationNotHelpful")}</button><span class="feedback-status">${feedback ? t("recorded") : ""}</span>${feedbackReasonPicker("explanation")}</div></div>
   </section>`;
 }
@@ -3083,15 +3154,29 @@ function chatCoreConclusionHtml(data, responseId, options = {}) {
   if (!fullFixedText) return "";
   const fixedText = Object.prototype.hasOwnProperty.call(options, "fixedCoreText") ? options.fixedCoreText : fullFixedText;
   const conclusion = data?.answer?.generatedConclusion;
-  const interpretation = conclusion?.status === "pending"
-    ? state.conclusionStreamText || t("conclusionStreaming")
-    : conclusion?.status === "generated" || conclusion?.status === "observed"
-      ? generatedConclusionText(conclusion, data)
-      : "";
+  const ready = (conclusion?.status === "generated" || conclusion?.status === "observed") && conclusion?.content;
+  const pending = conclusion?.status === "pending";
+  let interpretationHtml = "";
+  if (pending) {
+    interpretationHtml = escapeHtml(state.conclusionStreamText || t("conclusionStreaming"));
+  } else if (ready) {
+    const equipmentSections = equipmentConclusionViewModel(data, conclusion.content);
+    if (equipmentSections) {
+      interpretationHtml = `<div class="conclusion-compact conclusion-compact-equipment" data-conclusion-compact>${equipmentSections.map((section, idx) => (
+        idx === 0
+          ? `<div class="conclusion-claim"><span class="conclusion-claim-tag">${escapeHtml(section.title)}</span><p class="conclusion-claim-text">${escapeHtml(section.text)}</p></div>`
+          : `<div class="conclusion-equipment-row"><strong>${escapeHtml(section.title)}</strong><p>${escapeHtml(section.text)}</p></div>`
+      )).join("")}</div>`;
+    } else {
+      interpretationHtml = renderCompactConclusionHtml(conclusion.content, {
+        missingDimensions: conclusionMissingDimensions(conclusion.content)
+      });
+    }
+  }
   return `<section class="chat-core-conclusion" data-chat-core-conclusion="${escapeHtml(responseId)}">
     <header><strong>${t("chatCoreTitle")}</strong><small>${chatCoreScopeText(data)}</small></header>
     <p class="chat-core-fixed${options.streamingFixed ? " is-streaming" : ""}" data-chat-core-fixed>${escapeHtml(fixedText)}</p>
-    ${interpretation ? `<div class="chat-core-interpretation${conclusion?.status === "pending" ? " pending" : ""}"><span>${t("chatFurtherInterpretation")}</span><div data-chat-conclusion-stream>${conclusion?.status === "pending" ? escapeHtml(interpretation) : conclusionRichTextHtml(interpretation, { bodyOnly: true })}</div></div>` : ""}
+    ${interpretationHtml ? `<div class="chat-core-interpretation${pending ? " pending" : ""}"><span>${t("chatFurtherInterpretation")}</span><div data-chat-conclusion-stream>${interpretationHtml}</div></div>` : ""}
   </section>`;
 }
 
@@ -6477,6 +6562,22 @@ async function handleResultClick(event) {
     if (state.lastInput && !state.requestInFlight) requestRecommendation(true);
     return;
   }
+  const detailFeedbackTrigger = event.target.closest("button[data-open-feedback-for-query]");
+  if (detailFeedbackTrigger) {
+    const group = detailFeedbackTrigger.closest(".result-feedback");
+    const responseRecord = group?.dataset.explanationResponseId
+      ? state.responsesById.get(group.dataset.explanationResponseId)
+      : null;
+    const sourceData = responseRecord?.data ?? state.lastResult;
+    const selectedReason = group?.querySelector("[data-feedback-reason]")?.value || "";
+    const suggestedCategory = ["wrong_items", "outdated_data", "low_sample"].includes(selectedReason) ? "data" : "bug";
+    openFeedbackDialog({
+      category: suggestedCategory,
+      queryId: sourceData?.queryId ?? state.lastResultId ?? null,
+      queryInput: responseRecord?.input ?? state.lastInput ?? ""
+    });
+    return;
+  }
   const reasonSubmit = event.target.closest("button[data-feedback-reason-submit]");
   if (reasonSubmit) {
     const target = reasonSubmit.dataset.feedbackReasonSubmit;
@@ -6815,6 +6916,181 @@ document.querySelector("#app-navigation").addEventListener("click", event => {
   if (event.target.closest("[data-nav-new]")) { void resetConversation(); queryInput.focus(); }
   if (event.target.closest("[data-nav-patch]")) { renderPatchNote(); openMobileResult(); }
   if (event.target.closest("[data-nav-settings]")) document.querySelector("#settings-button").click();
+  if (event.target.closest("[data-open-feedback]")) openFeedbackDialog();
+});
+
+const feedbackDialogEl = document.querySelector("#feedback-dialog");
+const feedbackDialogForm = document.querySelector("#feedback-dialog-form");
+const feedbackContentInput = document.querySelector("#feedback-content-input");
+const feedbackContactInput = document.querySelector("#feedback-contact-input");
+const feedbackCharCount = document.querySelector("#feedback-char-count");
+const feedbackLinkedContext = document.querySelector("#feedback-linked-context");
+const feedbackLinkedContextText = document.querySelector("#feedback-linked-context-text");
+const feedbackUnlinkContextButton = document.querySelector("#feedback-unlink-context");
+const feedbackSeasonHint = document.querySelector("#feedback-season-hint");
+const feedbackDialogStatus = document.querySelector("#feedback-dialog-status");
+const feedbackSubmitButton = document.querySelector("#feedback-submit-button");
+
+const feedbackModalState = {
+  category: "bug",
+  queryId: null,
+  queryInput: "",
+  submitting: false
+};
+
+function setFeedbackCategory(category) {
+  const valid = ["bug", "data", "feature", "other"].includes(category) ? category : "bug";
+  feedbackModalState.category = valid;
+  for (const pill of feedbackDialogEl?.querySelectorAll("[data-feedback-category]") ?? []) {
+    const active = pill.dataset.feedbackCategory === valid;
+    pill.classList.toggle("active", active);
+    pill.setAttribute("aria-pressed", String(active));
+  }
+}
+
+function setFeedbackDialogStatus(message = "", kind = "") {
+  if (!feedbackDialogStatus) return;
+  if (!message) {
+    feedbackDialogStatus.hidden = true;
+    feedbackDialogStatus.textContent = "";
+    delete feedbackDialogStatus.dataset.state;
+    return;
+  }
+  feedbackDialogStatus.hidden = false;
+  feedbackDialogStatus.textContent = message;
+  feedbackDialogStatus.dataset.state = kind || "info";
+}
+
+function syncFeedbackContextUi() {
+  if (feedbackLinkedContext && feedbackLinkedContextText) {
+    if (feedbackModalState.queryId) {
+      const preview = String(feedbackModalState.queryInput || feedbackModalState.queryId).trim().slice(0, 48);
+      feedbackLinkedContextText.textContent = t("feedbackLinkedQuery", { value: preview });
+      feedbackLinkedContext.hidden = false;
+    } else {
+      feedbackLinkedContext.hidden = true;
+      feedbackLinkedContextText.textContent = "";
+    }
+  }
+  if (feedbackSeasonHint) {
+    const activeSeason = state.seasonContexts.find((ctx) => ctx.id === state.seasonContextId);
+    const label = activeSeason?.label ?? state.seasonContextId ?? "current";
+    feedbackSeasonHint.textContent = t("feedbackContextSeason", { value: label });
+  }
+}
+
+function openFeedbackDialog({ category = "bug", queryId = null, queryInput: linkedInput = "" } = {}) {
+  if (!feedbackDialogEl) return;
+  feedbackModalState.queryId = queryId || null;
+  feedbackModalState.queryInput = String(linkedInput ?? "").trim();
+  feedbackModalState.submitting = false;
+  setFeedbackCategory(category);
+  setFeedbackDialogStatus("");
+  if (feedbackContentInput) feedbackContentInput.value = "";
+  if (feedbackCharCount) feedbackCharCount.textContent = "0 / 1000";
+  if (feedbackSubmitButton) {
+    feedbackSubmitButton.disabled = false;
+    feedbackSubmitButton.textContent = t("feedbackSubmit");
+  }
+  syncFeedbackContextUi();
+  if (typeof feedbackDialogEl.showModal === "function") {
+    if (!feedbackDialogEl.open) feedbackDialogEl.showModal();
+  } else {
+    feedbackDialogEl.setAttribute("open", "");
+  }
+  feedbackContentInput?.focus();
+}
+
+function closeFeedbackDialog() {
+  if (!feedbackDialogEl) return;
+  if (typeof feedbackDialogEl.close === "function" && feedbackDialogEl.open) {
+    feedbackDialogEl.close();
+  } else {
+    feedbackDialogEl.removeAttribute("open");
+  }
+}
+
+document.addEventListener("click", (event) => {
+  if (event.target.closest("#app-navigation")) return;
+  if (event.target.closest("[data-open-feedback]")) {
+    openFeedbackDialog();
+    return;
+  }
+  if (event.target.closest("[data-close-feedback]")) {
+    closeFeedbackDialog();
+    return;
+  }
+  const categoryPill = event.target.closest("[data-feedback-category]");
+  if (categoryPill && feedbackDialogEl?.contains(categoryPill)) {
+    setFeedbackCategory(categoryPill.dataset.feedbackCategory);
+  }
+});
+
+feedbackDialogEl?.addEventListener("click", (event) => {
+  if (event.target === feedbackDialogEl) closeFeedbackDialog();
+});
+
+feedbackUnlinkContextButton?.addEventListener("click", () => {
+  feedbackModalState.queryId = null;
+  feedbackModalState.queryInput = "";
+  syncFeedbackContextUi();
+});
+
+feedbackContentInput?.addEventListener("input", () => {
+  if (feedbackCharCount) {
+    feedbackCharCount.textContent = `${feedbackContentInput.value.length} / 1000`;
+  }
+  if (feedbackDialogStatus?.dataset.state === "error") setFeedbackDialogStatus("");
+});
+
+feedbackDialogForm?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (feedbackModalState.submitting) return;
+  const content = String(feedbackContentInput?.value ?? "").trim();
+  if (content.length < 2) {
+    setFeedbackDialogStatus(t("feedbackTooShort"), "error");
+    feedbackContentInput?.focus();
+    return;
+  }
+  feedbackModalState.submitting = true;
+  if (feedbackSubmitButton) {
+    feedbackSubmitButton.disabled = true;
+    feedbackSubmitButton.textContent = t("feedbackSubmitting");
+  }
+  setFeedbackDialogStatus("");
+  try {
+    const response = await fetch("/api/feedback", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        feedbackType: "user_feedback",
+        category: feedbackModalState.category,
+        content,
+        contact: String(feedbackContactInput?.value ?? "").trim() || undefined,
+        seasonContextId: state.seasonContextId ?? undefined,
+        queryId: feedbackModalState.queryId ?? undefined,
+        pagePath: window.location.pathname,
+        locale: getLocale()
+      })
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.ok) {
+      throw new Error(payload.error ?? t("feedbackSaveFailed"));
+    }
+    setFeedbackDialogStatus(t("feedbackSubmitted"), "success");
+    setStatus(t("feedbackSubmitted"));
+    window.setTimeout(() => {
+      closeFeedbackDialog();
+    }, 900);
+  } catch (error) {
+    setFeedbackDialogStatus(error.message || t("feedbackSaveFailed"), "error");
+  } finally {
+    feedbackModalState.submitting = false;
+    if (feedbackSubmitButton) {
+      feedbackSubmitButton.disabled = false;
+      feedbackSubmitButton.textContent = t("feedbackSubmit");
+    }
+  }
 });
 document.querySelector("#landing-shortcuts")?.addEventListener("click", async (event) => {
   const quickTaskButton = event.target.closest("button[data-quick-task]");
