@@ -855,7 +855,11 @@ function buildMergedAgentSteps(events = [], data = null, { completed = false, lo
     const phase = String(event?.phase ?? "");
     const payload = event?.data ?? {};
     const tool = payload.tool;
-    const iteration = Number.isFinite(Number(payload.iteration)) ? Number(payload.iteration) : null;
+    const rawIteration = payload.iteration;
+    const iteration = rawIteration !== null && rawIteration !== undefined && rawIteration !== ""
+      && Number.isFinite(Number(rawIteration)) && Number(rawIteration) > 0
+      ? Number(rawIteration)
+      : null;
 
     if (
       phase === "request.accepted"

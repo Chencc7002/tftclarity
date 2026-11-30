@@ -191,14 +191,14 @@ test("chat trace merges verbose Agent events into clean steps, semantic summary 
       startedAt: 1_000,
       completedAt: 7_200,
       events: [
-        { phase: "run_started", data: {} },
+        { phase: "run_started", data: { iteration: null } },
         { phase: "decision", data: { type: "call_tool", tool: "emblem_rankings", iteration: 1 } },
-        { phase: "tool_started", data: { tool: "emblem_rankings" } },
-        { phase: "tool_completed", data: { tool: "emblem_rankings" } },
-        { phase: "evidence_added", data: { tool: "emblem_rankings" } },
-        { phase: "decision", data: { type: "finish" } },
-        { phase: "answer", data: {} },
-        { phase: "termination", data: {} }
+        { phase: "tool_started", data: { tool: "emblem_rankings", iteration: 1 } },
+        { phase: "tool_completed", data: { tool: "emblem_rankings", iteration: null } },
+        { phase: "evidence_added", data: { tool: "emblem_rankings", iteration: null } },
+        { phase: "decision", data: { type: "finish", iteration: 2 } },
+        { phase: "answer", data: { iteration: null } },
+        { phase: "termination", data: { iteration: null } }
       ]
     }
   });
