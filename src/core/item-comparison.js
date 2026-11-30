@@ -7,6 +7,7 @@ const DEFAULT_MATERIAL_THRESHOLDS = Object.freeze({
   avgPlacement: 0.1,
   games: 0.1
 });
+const DEFAULT_PRACTICAL_SAMPLE_RATIO = 2;
 
 function placementCountForBuild(build) {
   const values = build.raw?.placement_count ?? build.raw?.placementCount ?? [];
@@ -104,44 +105,77 @@ function metricDelta(first, second, primaryMetric) {
   return firstValue - secondValue;
 }
 
+function computePracticalPreference(entries, config = {}) {
+  const [leader, runnerUp] = entries;
+  if (!leader || !runnerUp) return null;
+  if (!leader.qualified || !runnerUp.qualified || !leader.stable || !runnerUp.stable) return null;
+  const leaderGames = Number(leader.stats?.games ?? 0);
+  const runnerUpGames = Number(runnerUp.stats?.games ?? 0);
+  if (leaderGames <= 0 || runnerUpGames <= 0) return null;
+
+  const minSampleRatio = Number(config.minPracticalSampleRatio ?? DEFAULT_PRACTICAL_SAMPLE_RATIO);
+  const sampleRatio = Number((leaderGames / runnerUpGames).toFixed(2));
+  if (!Number.isFinite(sampleRatio) || sampleRatio < minSampleRatio) return null;
+
+  const checks = [
+    { metric: "top4Rate", delta: Number(leader.stats.top4Rate) - Number(runnerUp.stats.top4Rate) },
+    { metric: "winRate", delta: Number(leader.stats.winRate) - Number(runnerUp.stats.winRate) },
+    { metric: "avgPlacement", delta: Number(runnerUp.stats.avgPlacement) - Number(leader.stats.avgPlacement) }
+  ];
+  if (checks.some((item) => !Number.isFinite(item.delta))) return null;
+  const allMetricsNonWorse = checks.every((item) => item.delta >= -1e-9);
+  const alignedMetrics = checks.filter((item) => item.delta > 1e-9).map((item) => item.metric);
+  if (!allMetricsNonWorse || alignedMetrics.length < 2) return null;
+
+  return {
+    itemApiName: leader.apiName,
+    reason: "mainstream_sample_and_aligned_lead",
+    sampleRatio,
+    alignedMetrics,
+    allMetricsNonWorse: true,
+    allMetricsStrictlyAhead: alignedMetrics.length === checks.length
+  };
+}
+
 function decisionFor(entries, details, config) {
   const { primaryMetric, minSamples, stabilityMinSamples, overlap } = details;
   const warnings = [];
   const unavailable = entries.filter((entry) => metricValue(entry, primaryMetric) === null);
   if (unavailable.length > 0) {
     warnings.push(`主指标 ${primaryMetric} 缺失，不能判断胜者`);
-    return { winner: null, delta: null, confidence: "insufficient", reason: "metric_unavailable", warnings };
+    return { winner: null, delta: null, confidence: "insufficient", reason: "metric_unavailable", practicalPreference: null, warnings };
   }
 
   const belowMinimum = entries.filter((entry) => entry.stats.games < minSamples);
   if (belowMinimum.length > 0) {
     warnings.push(`部分候选未达到最低样本门槛 ${minSamples}`);
-    return { winner: null, delta: null, confidence: "insufficient", reason: "insufficient_sample", warnings };
+    return { winner: null, delta: null, confidence: "insufficient", reason: "insufficient_sample", practicalPreference: null, warnings };
   }
 
   const unstable = entries.filter((entry) => entry.stats.games < stabilityMinSamples);
   if (unstable.length > 0) {
     warnings.push(`部分候选未达到稳定展示门槛 ${stabilityMinSamples}`);
-    return { winner: null, delta: null, confidence: "low", reason: "low_sample", warnings };
+    return { winner: null, delta: null, confidence: "low", reason: "low_sample", practicalPreference: null, warnings };
   }
 
   if (config.evidenceReliable === false) {
     warnings.push("数据来自过期缓存，暂不判断胜者");
-    return { winner: null, delta: null, confidence: "low", reason: "stale_evidence", warnings };
+    return { winner: null, delta: null, confidence: "low", reason: "stale_evidence", practicalPreference: null, warnings };
   }
 
   const maxOverlapRate = Number(config.maxOverlapRate ?? 0.25);
   if (overlap.rate > maxOverlapRate) {
     warnings.push(`候选共同出现样本占比 ${(overlap.rate * 100).toFixed(1)}%，高于 ${(maxOverlapRate * 100).toFixed(1)}%`);
-    return { winner: null, delta: null, confidence: "low", reason: "overlap_too_high", warnings };
+    return { winner: null, delta: null, confidence: "low", reason: "overlap_too_high", practicalPreference: null, warnings };
   }
 
   const delta = metricDelta(entries[0], entries[1], primaryMetric);
   const threshold = Number(config.materialThresholds?.[primaryMetric]
     ?? DEFAULT_MATERIAL_THRESHOLDS[primaryMetric]);
   if (!Number.isFinite(delta) || delta < threshold) {
+    const practicalPreference = computePracticalPreference(entries, config);
     warnings.push(`主指标差距未达到实质阈值 ${threshold}`);
-    return { winner: null, delta, confidence: "close", reason: "difference_too_small", warnings };
+    return { winner: null, delta, confidence: "close", reason: "difference_too_small", practicalPreference, warnings };
   }
 
   return {
@@ -149,6 +183,7 @@ function decisionFor(entries, details, config) {
     delta,
     confidence: "stable",
     reason: "material_lead",
+    practicalPreference: null,
     warnings
   };
 }

@@ -386,6 +386,10 @@ function buildComparison(result, catalog) {
     lowSample: Boolean(entry.lowSample || !entry.stable),
     representativeItems: asArray(entry.representativeBuild?.items).slice(0, 3).map((apiName) => itemRecord(apiName, catalog))
   }));
+  const rawPracticalPreference = comparison.decision?.practicalPreference ?? null;
+  const practicalPreferenceOption = rawPracticalPreference?.itemApiName
+    ? options.find((entry) => entry.item.apiName === rawPracticalPreference.itemApiName) ?? null
+    : null;
   return {
     winner: comparison.winner ?? null,
     winnerEvidenceId: options.find((entry) => entry.item.apiName === comparison.winner)?.evidenceId ?? null,
@@ -393,7 +397,17 @@ function buildComparison(result, catalog) {
     mode: comparison.mode ?? null,
     decision: comparison.decision ? {
       winner: comparison.decision.winner ?? comparison.winner ?? null,
-      reason: comparison.decision.reason ?? null
+      reason: comparison.decision.reason ?? null,
+      confidence: comparison.decision.confidence ?? null,
+      practicalPreference: rawPracticalPreference && practicalPreferenceOption ? {
+        itemApiName: rawPracticalPreference.itemApiName,
+        itemName: practicalPreferenceOption.item.name,
+        evidenceId: practicalPreferenceOption.evidenceId,
+        reason: rawPracticalPreference.reason ?? "mainstream_sample_and_aligned_lead",
+        sampleRatio: finite(rawPracticalPreference.sampleRatio),
+        alignedMetrics: asArray(rawPracticalPreference.alignedMetrics).map(String),
+        allMetricsStrictlyAhead: Boolean(rawPracticalPreference.allMetricsStrictlyAhead)
+      } : null
     } : null,
     overlap: comparison.overlap ? {
       games: finite(comparison.overlap.games),
@@ -576,6 +590,8 @@ export function buildConclusionEvidence({
   const warnings = buildWarnings(result);
   const hasLowSample = recommendations.some((entry) => entry.lowSample);
   const unresolvedComparison = intent === "unit_item_comparison" && !comparison?.winner;
+  const hasPracticalPreference = unresolvedComparison
+    && Boolean(comparison?.decision?.practicalPreference?.itemApiName);
   const evidence = {
     schemaVersion: CONCLUSION_EVIDENCE_SCHEMA_VERSION,
     locale: locale === "en-US" ? "en-US" : "zh-CN",
@@ -641,7 +657,8 @@ export function buildConclusionEvidence({
       causalClaimsMustUseOfficialOrHistoricalEvidence: intent === "comp_analysis",
       mustMentionLowSample: hasLowSample,
       mustMentionStaleData: dataStatus.cache === "stale",
-      mustAvoidWinnerClaim: unresolvedComparison
+      mustAvoidWinnerClaim: unresolvedComparison && !hasPracticalPreference,
+      mustAcknowledgeCloseMetrics: hasPracticalPreference
     }
   };
   serializeConclusionEvidence(evidence);

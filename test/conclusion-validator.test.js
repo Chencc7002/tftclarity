@@ -916,3 +916,78 @@ test("validateConclusionOutput enforces low-sample and unresolved-comparison ris
   noWinner.generationRules.mustAvoidWinnerClaim = true;
   assert.equal(validateConclusionOutput(validOutput({ summary: "羊刀胜出，是当前更优选择。" }), noWinner, { catalog }).valid, false);
 });
+
+test("validateConclusionOutput allows practicalPreference recommendation with sampleRatio while requiring close-metric disclosure", () => {
+  const closeComparisonResult = buildResult({
+    type: "unit_item_comparison",
+    query: {
+      ...buildResult().query,
+      intent: "unit_item_comparison",
+      comparisonItems: ["TFT_Item_GuinsoosRageblade", "TFT_Item_InfinityEdge"],
+      primaryMetric: "top4Rate"
+    },
+    comparison: {
+      winner: null,
+      primaryMetric: "top4Rate",
+      decision: {
+        winner: null,
+        confidence: "close",
+        reason: "difference_too_small",
+        practicalPreference: {
+          itemApiName: "TFT_Item_GuinsoosRageblade",
+          reason: "mainstream_sample_and_aligned_lead",
+          sampleRatio: 7.84,
+          alignedMetrics: ["top4Rate", "winRate", "avgPlacement"],
+          allMetricsNonWorse: true,
+          allMetricsStrictlyAhead: true
+        }
+      },
+      entries: [
+        { apiName: "TFT_Item_GuinsoosRageblade", stable: true, qualified: true, stats: { games: 61458, top4Rate: 0.618, winRate: 0.249, avgPlacement: 3.73 } },
+        { apiName: "TFT_Item_InfinityEdge", stable: true, qualified: true, stats: { games: 7835, top4Rate: 0.61, winRate: 0.234, avgPlacement: 3.78 } }
+      ]
+    }
+  });
+  const closeEvidence = buildConclusionEvidence({ result: closeComparisonResult, catalog, input: "羊刀还是无尽？" });
+  const baseComparisonOutput = (overrides = {}) => ({
+    schemaVersion: "llm_conclusion.v1",
+    status: "ok",
+    headline: "两者数值接近，但实战优先羊刀",
+    summary: "羊刀样本验证度更高且全线小优，已有散件时无尽也可平替。",
+    reasons: [
+      {
+        evidenceIds: ["comparison:1", "comparison:2"],
+        text: "羊刀样本 61458 局约为无尽 7835 局的 7.8 倍，主流验证度明显更强，更适合作为默认首选。"
+      },
+      {
+        evidenceIds: ["comparison:1", "comparison:2"],
+        text: "羊刀前四率 61.8%、登顶率 24.9%、平均名次 3.73，较无尽前四率 61.0%、登顶率 23.4%、平均名次 3.78 全面小优。"
+      }
+    ],
+    alternatives: [],
+    nextAction: "默认优先合羊刀，已有无尽散件时可直接平替。",
+    riskNotice: null,
+    ...overrides
+  });
+
+  const passed = validateConclusionOutput(baseComparisonOutput(), closeEvidence, { catalog });
+  assert.equal(passed.valid, true, JSON.stringify(passed.errors));
+
+  const missingCloseNotice = validateConclusionOutput(baseComparisonOutput({
+    headline: "羊刀全面胜出，直接选择羊刀",
+    summary: "羊刀表现更强。",
+    reasons: [
+      {
+        evidenceIds: ["comparison:1", "comparison:2"],
+        text: "羊刀样本 61458 局远高于无尽 7835 局，是首选。"
+      },
+      {
+        evidenceIds: ["comparison:1", "comparison:2"],
+        text: "羊刀前四率 61.8%、登顶率 24.9%、平均名次 3.73，高于无尽前四率 61.0%、登顶率 23.4%、平均名次 3.78。"
+      }
+    ],
+    nextAction: "优先合成羊刀。"
+  }), closeEvidence, { catalog });
+  assert.equal(missingCloseNotice.valid, false);
+  assert.ok(missingCloseNotice.errors.some((error) => /must note that metrics are close/u.test(error)));
+});

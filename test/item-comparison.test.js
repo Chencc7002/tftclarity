@@ -250,6 +250,44 @@ test("a sub-threshold metric delta does not produce a winner", () => {
 
   assert.equal(result.comparison.winner, null);
   assert.equal(result.comparison.decision.reason, "difference_too_small");
+  assert.equal(result.comparison.decision.practicalPreference, null);
+});
+
+test("sub-threshold delta with mainstream sample multiple and aligned metrics emits practicalPreference", () => {
+  // NAVORI: 8000 games, top4 = 61.8%, win = 24.9%, avg ~ 3.73
+  // HYDRA: 1000 games, top4 = 61.0%, win = 23.4%, avg ~ 3.78
+  const navoriCounts = [1992, 1000, 1000, 952, 800, 800, 756, 700];
+  const hydraCounts = [234, 130, 126, 120, 100, 100, 96, 94];
+  const result = recommendFromRows("霞烁刃还是巨九哪个好？", [
+    row([NAVORI, INFINITY_EDGE, GIANT_SLAYER], navoriCounts),
+    row([HYDRA, INFINITY_EDGE, GIANT_SLAYER], hydraCounts)
+  ], { catalog });
+
+  assert.equal(result.comparison.winner, null);
+  assert.equal(result.comparison.decision.reason, "difference_too_small");
+  assert.equal(result.comparison.decision.confidence, "close");
+  assert.equal(result.comparison.decision.practicalPreference?.itemApiName, NAVORI);
+  assert.equal(result.comparison.decision.practicalPreference?.sampleRatio, 8);
+  assert.equal(result.comparison.decision.practicalPreference?.allMetricsStrictlyAhead, true);
+  assert.deepEqual(
+    result.comparison.decision.practicalPreference?.alignedMetrics,
+    ["top4Rate", "winRate", "avgPlacement"]
+  );
+  assert.match(result.text, /主指标差距接近，但实战倾向烁刃/);
+});
+
+test("popular item with worse metrics never receives practicalPreference", () => {
+  // HYDRA has 8x samples, but NAVORI is slightly ahead on metrics
+  const navoriCounts = [249, 125, 125, 119, 100, 100, 94, 88];
+  const hydraCounts = [1872, 1040, 1008, 960, 800, 800, 768, 752];
+  const result = recommendFromRows("霞烁刃还是巨九哪个好？", [
+    row([NAVORI, INFINITY_EDGE, GIANT_SLAYER], navoriCounts),
+    row([HYDRA, INFINITY_EDGE, GIANT_SLAYER], hydraCounts)
+  ], { catalog });
+
+  assert.equal(result.comparison.winner, null);
+  assert.equal(result.comparison.decision.reason, "difference_too_small");
+  assert.equal(result.comparison.decision.practicalPreference, null);
 });
 
 test("high overlap suppresses an otherwise material lead", () => {

@@ -3205,6 +3205,9 @@ function serializeRecommendation(result, catalog, meta = {}) {
     ? {
       winner: comparison.winner,
       winnerName: comparison.winner ? itemName(comparison.winner, catalog) : null,
+      practicalPreferenceName: comparison.decision?.practicalPreference?.itemApiName
+        ? itemName(comparison.decision.practicalPreference.itemApiName, catalog)
+        : null,
       allQualified: comparison.allQualified,
       allStable: comparison.allStable,
       sort: comparison.sort,

@@ -59,6 +59,10 @@ function formatComparison(comparison, query, catalog, warnings) {
   const lines = [];
   if (comparison.winner) {
     lines.push(`对比结论：当前条件的互斥完整出装样本中，${itemName(comparison.winner, catalog)}表现领先（${comparisonSortLabel(comparison.sort)}）。`);
+  } else if (comparison.decision?.practicalPreference?.itemApiName) {
+    const pref = comparison.decision.practicalPreference;
+    const ratioText = Number.isFinite(pref.sampleRatio) ? `约 ${Number(pref.sampleRatio).toFixed(1)} 倍` : "更高";
+    lines.push(`对比结论：主指标差距接近，但实战倾向${itemName(pref.itemApiName, catalog)}（互斥样本为对照的${ratioText}且多项核心指标同向小优）。`);
   } else {
     const reason = comparison.decision?.reason;
     const reasonText = {

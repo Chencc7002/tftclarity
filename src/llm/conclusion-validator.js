@@ -342,6 +342,11 @@ function allowedNumericValues(records, evidence) {
   collectNumericValues(evidence?.query, values);
   const days = Number(evidence?.query?.days);
   if (Number.isFinite(days) && days > 0) values.add(days * 24);
+  const sampleRatio = Number(evidence?.comparison?.decision?.practicalPreference?.sampleRatio);
+  const comparedCount = [...records].filter((record) => String(record?.evidenceId ?? "").startsWith("comparison:")).length;
+  if (Number.isFinite(sampleRatio) && sampleRatio > 0 && comparedCount >= 2) {
+    values.add(sampleRatio);
+  }
   return values;
 }
 
@@ -1192,7 +1197,7 @@ function categoryForError(message) {
   if (/omits displayed evidence/u.test(value)) return "missing_coverage";
   if (/risk notice|freshness risk/u.test(value)) return "missing_risk_notice";
   if (/absolute or causal/u.test(value)) return "unsupported_causal_claim";
-  if (/core-item claim|non-core item|locked item|locked condition|priority claim|item-mechanism claim|role claim|forbidden equipment-planning|build-completion conclusion|cannot claim a winner|stable evidence cannot|must discuss/u.test(value)) return "analysis_boundary";
+  if (/core-item claim|non-core item|locked item|locked condition|priority claim|item-mechanism claim|role claim|forbidden equipment-planning|build-completion conclusion|cannot claim a winner|must note that metrics are close|stable evidence cannot|must discuss/u.test(value)) return "analysis_boundary";
   return "format_error";
 }
 
@@ -1841,6 +1846,10 @@ export function validateConclusionOutput(rawValue, evidence, options = {}) {
   }
   if (evidence?.generationRules?.mustAvoidWinnerClaim && WINNER_CLAIM.test(combined)) {
     errors.push("unresolved comparison cannot claim a winner");
+  }
+  if (evidence?.generationRules?.mustAcknowledgeCloseMetrics
+    && !/(?:接近|相近|差距(?:较|很)?小|差距不大|小幅|微弱|小优|平替|都能用|均可|未达(?:到)?实质)/u.test(combined)) {
+    errors.push("close comparison with practical preference must note that metrics are close");
   }
   if (evidence?.generationRules?.mustUseStandardizedTrendImprovement) {
     if (!/(?:提升|改善)/u.test(combined)) errors.push("comp-trend conclusion must discuss standardized placement improvement");

@@ -2392,9 +2392,18 @@ function renderItemComparison(data) {
     : inputEntries;
   const metricName = comparison.primaryMetric ?? data.query?.primaryMetric ?? "top4Rate";
   const winnerName = comparison.winnerName;
+  const practicalPref = comparison.decision?.practicalPreference ?? null;
+  const practicalPrefName = comparison.practicalPreferenceName
+    ?? entries.find((entry) => entry.apiName === practicalPref?.itemApiName)?.name
+    ?? null;
   const headline = winnerName
     ? t("comparisonWinner", { name: winnerName })
-    : t("comparisonNoWinner", { reason: comparisonReasonText(comparison.decision?.reason) });
+    : practicalPrefName && Number.isFinite(Number(practicalPref?.sampleRatio))
+      ? t("comparisonPracticalPreference", {
+        name: practicalPrefName,
+        ratio: Number(practicalPref.sampleRatio).toFixed(1)
+      })
+      : t("comparisonNoWinner", { reason: comparisonReasonText(comparison.decision?.reason) });
   const overlap = comparison.overlap;
   const overlapLine = overlap
     ? t("comparisonOverlap", { games: overlap.games, rate: (Number(overlap.rate ?? 0) * 100).toFixed(1) })

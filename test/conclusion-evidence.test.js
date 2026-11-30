@@ -202,7 +202,49 @@ test("buildConclusionEvidence only includes requested comparison options and pre
   assert.equal(evidence.comparison.winner, null);
   assert.equal(evidence.comparison.options.length, 2);
   assert.equal(evidence.generationRules.mustAvoidWinnerClaim, true);
+  assert.equal(evidence.generationRules.mustAcknowledgeCloseMetrics, false);
   assert.equal(evidence.comparison.options.some((entry) => entry.item.apiName === "TFT_Item_Deathblade"), false);
+});
+
+test("buildConclusionEvidence exposes practicalPreference and shifts close-comparison rules", () => {
+  const result = buildResult({
+    type: "unit_item_comparison",
+    query: {
+      ...buildResult().query,
+      intent: "unit_item_comparison",
+      comparisonItems: ["TFT_Item_GuinsoosRageblade", "TFT_Item_InfinityEdge"],
+      primaryMetric: "top4Rate"
+    },
+    comparison: {
+      winner: null,
+      primaryMetric: "top4Rate",
+      decision: {
+        winner: null,
+        confidence: "close",
+        reason: "difference_too_small",
+        practicalPreference: {
+          itemApiName: "TFT_Item_GuinsoosRageblade",
+          reason: "mainstream_sample_and_aligned_lead",
+          sampleRatio: 7.84,
+          alignedMetrics: ["top4Rate", "winRate", "avgPlacement"],
+          allMetricsNonWorse: true,
+          allMetricsStrictlyAhead: true
+        }
+      },
+      entries: [
+        { apiName: "TFT_Item_GuinsoosRageblade", stable: true, qualified: true, stats: { games: 61458, top4Rate: 0.618, winRate: 0.249, avgPlacement: 3.73 } },
+        { apiName: "TFT_Item_InfinityEdge", stable: true, qualified: true, stats: { games: 7835, top4Rate: 0.61, winRate: 0.234, avgPlacement: 3.78 } }
+      ]
+    }
+  });
+  const evidence = buildConclusionEvidence({ result, catalog, input: "羊刀还是无尽？" });
+
+  assert.equal(evidence.comparison.winner, null);
+  assert.equal(evidence.comparison.decision.practicalPreference.itemName, "羊刀");
+  assert.equal(evidence.comparison.decision.practicalPreference.evidenceId, "comparison:1");
+  assert.equal(evidence.comparison.decision.practicalPreference.sampleRatio, 7.84);
+  assert.equal(evidence.generationRules.mustAvoidWinnerClaim, false);
+  assert.equal(evidence.generationRules.mustAcknowledgeCloseMetrics, true);
 });
 
 test("buildConclusionEvidence has a separate comp-ranking evidence shape", () => {
