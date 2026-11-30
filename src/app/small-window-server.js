@@ -10363,9 +10363,155 @@ async function handleTrustedAliasCandidateRequest(body, runtime, context = {}) {
   };
 }
 
+const USER_FEEDBACK_CATEGORIES = new Set(["bug", "data", "feature", "other"]);
+const ADMIN_FEEDBACK_STATUSES = new Set(["open", "in_progress", "resolved", "ignored"]);
+
+function feedbackVisitorBadge(visitorScope) {
+  const scope = String(visitorScope ?? "").trim();
+  if (!scope) return "anon";
+  return `u_${createHash("sha256").update(scope).digest("hex").slice(0, 6)}`;
+}
+
+function normalizeFeedbackStatusForAdmin(status) {
+  const value = String(status ?? "open").trim().toLowerCase();
+  if (value === "pending" || value === "") return "open";
+  return ADMIN_FEEDBACK_STATUSES.has(value) ? value : "open";
+}
+
+function linkedQuerySummary(event) {
+  if (!event) return null;
+  const response = event.response ?? {};
+  const answerPreview = String(
+    response.answer?.text
+    ?? response.answer?.generatedConclusion?.content?.summary
+    ?? (typeof response.answer === "string" ? response.answer : "")
+    ?? response.question
+    ?? ""
+  ).trim().slice(0, 320);
+  return {
+    queryId: event.queryId,
+    input: String(event.input ?? "").trim().slice(0, 320),
+    answerPreview: answerPreview || null,
+    resultType: response.type ?? null,
+    seasonContextId: event.seasonContextId ?? null,
+    createdAt: event.createdAt ?? null
+  };
+}
+
+function serializeAdminFeedbackItem(entry, linkedEvent = null) {
+  const payload = entry?.payload && typeof entry.payload === "object" ? entry.payload : {};
+  const isUserFeedback = entry?.feedbackType === "user_feedback";
+  const category = isUserFeedback
+    ? String(payload.category ?? entry.feedbackTarget ?? "other")
+    : String(entry.feedbackTarget ?? entry.feedbackType ?? "rating");
+  const content = isUserFeedback
+    ? String(payload.content ?? entry.reason ?? "").trim()
+    : String(entry.reason ?? payload.reason ?? "").trim();
+  const linkedQuery = payload.linkedQuery ?? linkedQuerySummary(linkedEvent);
+  return {
+    id: entry.id ?? null,
+    feedbackId: entry.feedbackId ?? payload.feedbackId ?? String(entry.id ?? ""),
+    feedbackType: entry.feedbackType ?? "unknown",
+    sourceGroup: isUserFeedback ? "user_feedback" : "rating",
+    category,
+    content,
+    reason: entry.reason ?? null,
+    rating: entry.rating ?? null,
+    contact: isUserFeedback && payload.contact ? String(payload.contact) : null,
+    pagePath: payload.pagePath ? String(payload.pagePath) : null,
+    locale: payload.locale ? String(payload.locale) : null,
+    seasonContextId: entry.seasonContextId ?? null,
+    visitorBadge: feedbackVisitorBadge(entry.visitorScope),
+    queryId: entry.queryId ?? linkedQuery?.queryId ?? null,
+    linkedQuery,
+    status: normalizeFeedbackStatusForAdmin(entry.status),
+    adminNote: payload.adminNote ? String(payload.adminNote) : "",
+    createdAt: entry.createdAt ?? null,
+    updatedAt: entry.updatedAt ?? entry.createdAt ?? null
+  };
+}
+
+export async function handleUserFeedbackRequest(body, runtime, context = {}) {
+  const rawCategory = String(body?.category ?? body?.target ?? "other").trim().toLowerCase() || "other";
+  if (!USER_FEEDBACK_CATEGORIES.has(rawCategory)) {
+    throw feedbackHttpError("无效的反馈类型", 400);
+  }
+  const content = String(body?.content ?? body?.message ?? "").trim();
+  if (content.length < 2) {
+    throw feedbackHttpError("请填写至少 2 个字的反馈内容", 400);
+  }
+  if (content.length > 2000) {
+    throw feedbackHttpError("反馈内容不能超过 2000 字", 400);
+  }
+  const contact = String(body?.contact ?? "").trim().slice(0, 120) || null;
+  const pagePath = String(body?.pagePath ?? "/").trim().slice(0, 120) || "/";
+  const locale = String(body?.locale ?? "zh-CN").trim().slice(0, 16) || "zh-CN";
+  const currentScope = context.visitor?.scope ?? null;
+
+  let seasonContextId;
+  try {
+    seasonContextId = runtime.seasonContextService?.resolveForQuery?.(body?.seasonContextId)?.id
+      ?? runtime.seasonContextService?.defaultContext?.()?.id
+      ?? "set18-live";
+  } catch {
+    seasonContextId = runtime.seasonContextService?.defaultContext?.()?.id ?? "set18-live";
+  }
+
+  const rawQueryId = String(body?.queryId ?? body?.linkedQueryId ?? "").trim();
+  let verifiedQueryId = null;
+  let linkedQuery = null;
+  if (rawQueryId && runtime.cacheStore?.getQueryEvent) {
+    const queryEvent = await runtime.cacheStore.getQueryEvent(rawQueryId);
+    const ownsQuery = queryEvent
+      && (queryEvent.visitorScope
+        ? Boolean(currentScope && queryEvent.visitorScope === currentScope)
+        : !currentScope);
+    if (ownsQuery) {
+      verifiedQueryId = queryEvent.queryId;
+      linkedQuery = linkedQuerySummary(queryEvent);
+      if (queryEvent.seasonContextId) seasonContextId = queryEvent.seasonContextId;
+    }
+  }
+
+  const clientFeedbackId = String(body?.feedbackId ?? body?.clientFeedbackId ?? "").trim();
+  const feedbackId = clientFeedbackId && /^[a-zA-Z0-9_-]{8,80}$/u.test(clientFeedbackId)
+    ? `uf_${clientFeedbackId}`
+    : `uf_${randomUUID()}`;
+  const payload = {
+    feedbackId,
+    category: rawCategory,
+    content,
+    ...(contact ? { contact } : {}),
+    pagePath,
+    locale,
+    seasonContextId,
+    ...(linkedQuery ? { linkedQuery } : {})
+  };
+  const feedback = await runtime.cacheStore?.addFeedbackEvent?.("user_feedback", payload, {
+    feedbackId,
+    seasonContextId,
+    queryId: verifiedQueryId,
+    visitorScope: currentScope,
+    feedbackTarget: rawCategory,
+    rating: null,
+    reason: content.slice(0, 140),
+    status: "open"
+  });
+  return {
+    ok: true,
+    feedbackId: feedback?.feedbackId ?? feedbackId,
+    feedback,
+    duplicate: Boolean(feedback?.duplicate)
+  };
+}
+
 export async function handleFeedbackRequest(body, runtime, context = {}) {
+  const feedbackType = String(body?.feedbackType ?? body?.feedback_type ?? "").trim();
+  if (feedbackType === "user_feedback") {
+    return handleUserFeedbackRequest(body, runtime, context);
+  }
   if (body?.queryId || body?.query_id) {
-    if ((body.feedbackType ?? body.feedback_type) === "alias_candidate") {
+    if (feedbackType === "alias_candidate") {
       return handleTrustedAliasCandidateRequest(body, runtime, context);
     }
     return handleTrustedFeedbackRequest(body, runtime, context);
@@ -10443,6 +10589,145 @@ export async function handleFeedbackStatsRequest(runtime, options = {}) {
   };
 }
 
+export async function handleAdminFeedbackList(runtime, options = {}) {
+  const rawSeason = String(options.seasonContextId ?? "all").trim();
+  const seasonFilter = rawSeason && rawSeason !== "all" ? rawSeason : null;
+  const sourceGroup = String(options.source ?? options.feedbackType ?? "user_feedback").trim().toLowerCase() || "user_feedback";
+  const categoryFilter = String(options.category ?? "").trim().toLowerCase();
+  const statusFilter = String(options.status ?? "all").trim().toLowerCase() || "all";
+  const queryFilter = String(options.query ?? "").trim().toLowerCase();
+  const parsedLimit = Number(options.limit ?? 100);
+  const limit = Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(500, parsedLimit) : 100;
+
+  const allEvents = await runtime.cacheStore?.listFeedbackEvents?.({
+    limit: 5000
+  }) ?? [];
+  const relevantEvents = allEvents.filter((entry) => entry?.feedbackType !== "alias_candidate");
+
+  const counts = {
+    total: 0,
+    userFeedback: 0,
+    ratingFeedback: 0,
+    open: 0,
+    inProgress: 0,
+    resolved: 0,
+    ignored: 0,
+    byCategory: { bug: 0, data: 0, feature: 0, other: 0 }
+  };
+
+  for (const entry of relevantEvents) {
+    if (seasonFilter && entry.seasonContextId !== seasonFilter) continue;
+    const isUser = entry.feedbackType === "user_feedback";
+    if (isUser) counts.userFeedback += 1;
+    else counts.ratingFeedback += 1;
+    const matchesSource = sourceGroup === "all"
+      || (sourceGroup === "user_feedback" && isUser)
+      || (sourceGroup === "rating" && !isUser);
+    if (!matchesSource) continue;
+    counts.total += 1;
+    const status = normalizeFeedbackStatusForAdmin(entry.status);
+    if (status === "open") counts.open += 1;
+    else if (status === "in_progress") counts.inProgress += 1;
+    else if (status === "resolved") counts.resolved += 1;
+    else if (status === "ignored") counts.ignored += 1;
+    if (isUser) {
+      const cat = String(entry.payload?.category ?? entry.feedbackTarget ?? "other");
+      if (cat in counts.byCategory) counts.byCategory[cat] += 1;
+    }
+  }
+
+  const filtered = relevantEvents.filter((entry) => {
+    if (seasonFilter && entry.seasonContextId !== seasonFilter) return false;
+    const isUser = entry.feedbackType === "user_feedback";
+    if (sourceGroup === "user_feedback" && !isUser) return false;
+    if (sourceGroup === "rating" && isUser) return false;
+    if (categoryFilter) {
+      const cat = isUser
+        ? String(entry.payload?.category ?? entry.feedbackTarget ?? "other").toLowerCase()
+        : String(entry.feedbackTarget ?? entry.feedbackType ?? "").toLowerCase();
+      if (cat !== categoryFilter) return false;
+    }
+    if (statusFilter !== "all") {
+      if (normalizeFeedbackStatusForAdmin(entry.status) !== statusFilter) return false;
+    }
+    if (queryFilter) {
+      const haystack = [
+        entry.feedbackId,
+        entry.reason,
+        entry.payload?.content,
+        entry.payload?.contact,
+        entry.payload?.adminNote,
+        entry.payload?.linkedQuery?.input,
+        entry.payload?.input,
+        entry.rating
+      ].filter(Boolean).join(" ").toLowerCase();
+      if (!haystack.includes(queryFilter)) return false;
+    }
+    return true;
+  });
+
+  const sliced = filtered.slice(0, limit);
+  const items = await Promise.all(sliced.map(async (entry) => {
+    let linkedEvent = null;
+    if (entry.queryId && !entry.payload?.linkedQuery && runtime.cacheStore?.getQueryEvent) {
+      try {
+        linkedEvent = await runtime.cacheStore.getQueryEvent(entry.queryId);
+      } catch {
+        linkedEvent = null;
+      }
+    }
+    return serializeAdminFeedbackItem(entry, linkedEvent);
+  }));
+
+  return {
+    ok: true,
+    counts,
+    total: filtered.length,
+    items
+  };
+}
+
+export async function handleAdminFeedbackUpdate(feedbackId, body, runtime) {
+  const id = String(feedbackId ?? "").trim();
+  if (!id) throw feedbackHttpError("缺少 feedbackId", 400);
+  const existing = await runtime.cacheStore?.findFeedbackEventByFeedbackId?.(id);
+  if (!existing) throw feedbackHttpError(`Feedback not found: ${id}`, 404);
+
+  const patch = {};
+  if (body?.status !== undefined) {
+    const nextStatus = String(body.status).trim().toLowerCase();
+    if (!ADMIN_FEEDBACK_STATUSES.has(nextStatus)) {
+      throw feedbackHttpError("无效的反馈状态", 400);
+    }
+    patch.status = nextStatus;
+  }
+  const payloadPatch = {};
+  if (body?.adminNote !== undefined) {
+    payloadPatch.adminNote = String(body.adminNote ?? "").trim().slice(0, 1000);
+  }
+  if (patch.status === "resolved") {
+    payloadPatch.resolvedAt = new Date().toISOString();
+  }
+  if (Object.keys(payloadPatch).length) {
+    patch.payload = payloadPatch;
+  }
+  if (!Object.keys(patch).length) {
+    throw feedbackHttpError("请提供要更新的状态或备注", 400);
+  }
+
+  const updated = await runtime.cacheStore?.updateFeedbackEvent?.(id, patch);
+  if (!updated) throw feedbackHttpError(`Feedback not found: ${id}`, 404);
+  await recordAdminAudit(runtime, updated.seasonContextId, "update", "feedback_event", id, existing, updated);
+  let linkedEvent = null;
+  if (updated.queryId && !updated.payload?.linkedQuery && runtime.cacheStore?.getQueryEvent) {
+    linkedEvent = await runtime.cacheStore.getQueryEvent(updated.queryId).catch(() => null);
+  }
+  return {
+    ok: true,
+    item: serializeAdminFeedbackItem(updated, linkedEvent)
+  };
+}
+
 export async function handleEntityMemoryClearRequest(runtime, options = {}) {
   const seasonContext = resolveAdminSeasonContext(runtime, options.seasonContextId);
   const candidateAliases = await runtime.cacheStore?.clearEntityAliases?.({
@@ -10450,7 +10735,8 @@ export async function handleEntityMemoryClearRequest(runtime, options = {}) {
     enabled: false
   }) ?? 0;
   const feedbackEvents = await runtime.cacheStore?.clearFeedbackEvents?.({
-    seasonContextId: seasonContext.id
+    seasonContextId: seasonContext.id,
+    excludeFeedbackTypes: ["user_feedback"]
   }) ?? 0;
   await recordAdminAudit(runtime, seasonContext.id, "clear", "entity_memory", null, null, {
     candidateAliases,
@@ -11569,6 +11855,28 @@ export function createSmallWindowHandler(options = {}) {
           days: url.searchParams.get("days") ?? undefined,
           seasonContextId: url.searchParams.get("seasonContextId") ?? undefined
         }));
+      }
+
+      if (req.method === "GET" && url.pathname === "/api/admin/feedback") {
+        res.setHeader("cache-control", "private, no-store");
+        return sendJson(res, 200, await handleAdminFeedbackList(runtime, {
+          seasonContextId: url.searchParams.get("seasonContextId") ?? undefined,
+          source: url.searchParams.get("source") ?? url.searchParams.get("feedbackType") ?? undefined,
+          category: url.searchParams.get("category") ?? undefined,
+          status: url.searchParams.get("status") ?? undefined,
+          query: url.searchParams.get("query") ?? undefined,
+          limit: url.searchParams.get("limit") ?? undefined
+        }));
+      }
+
+      const adminFeedbackMatch = url.pathname.match(/^\/api\/admin\/feedback\/([^/]+)$/u);
+      if (adminFeedbackMatch && req.method === "PATCH") {
+        const feedbackId = decodeURIComponent(adminFeedbackMatch[1]);
+        return sendJson(res, 200, await handleAdminFeedbackUpdate(
+          feedbackId,
+          await readJsonRequest(req),
+          runtime
+        ));
       }
 
       if (req.method === "GET" && url.pathname === "/api/admin/feedback/stats") {

@@ -351,3 +351,173 @@ test("Admin dashboard routes enforce admin auth and return telemetry + live runt
 
   runtime.eventLoopMonitor?.disable?.();
 });
+
+test("User feedback submission works in public mode, links owned queries, and is readable and triaged in admin console", async () => {
+  const cacheStore = new MemoryCacheStore();
+  cacheStore.addQueryEvent({
+    queryId: "11111111-1111-4111-8111-111111111111",
+    seasonContextId: "set19-pbe",
+    visitorScope: "visitor-owner",
+    input: "真伤阿卡丽出装",
+    response: { type: "react_chat_result", answer: "测试回复摘要" }
+  });
+  cacheStore.addQueryEvent({
+    queryId: "22222222-2222-4222-8222-222222222222",
+    seasonContextId: "set19-pbe",
+    visitorScope: "visitor-other",
+    input: "别人的隐私提问",
+    response: { type: "react_chat_result", answer: "别人的回复" }
+  });
+
+  const runtime = await createSmallWindowRuntimeAsync({
+    cacheStore,
+    adminToken: "secret-admin-token",
+    prewarmCatalog: false
+  }, {
+    ...process.env,
+    TFT_AGENT_ADMIN_TOKEN: "secret-admin-token"
+  });
+  const handler = createSmallWindowHandler({ runtime });
+
+  // 1. Validation rejects too-short feedback
+  const badRes = await invokeHandler(handler, {
+    method: "POST",
+    url: "/api/feedback",
+    headers: { "content-type": "application/json" },
+    body: { feedbackType: "user_feedback", category: "bug", content: "a" }
+  });
+  assert.equal(badRes.statusCode, 400);
+
+  // 2. General user feedback without queryId succeeds
+  const createdRes = await invokeHandler(handler, {
+    method: "POST",
+    url: "/api/feedback",
+    headers: { "content-type": "application/json" },
+    body: {
+      feedbackType: "user_feedback",
+      category: "feature",
+      content: "希望能增加自定义备选阵容收藏功能",
+      contact: "qq:123456",
+      seasonContextId: "set19-pbe",
+      pagePath: "/",
+      locale: "zh-CN"
+    }
+  });
+  assert.equal(createdRes.statusCode, 200);
+  const created = createdRes.json();
+  assert.equal(created.ok, true);
+  assert.match(created.feedbackId, /^uf_/);
+
+  // 3. Feedback with another visitor's queryId does not leak that query
+  const unownedRes = await invokeHandler(handler, {
+    method: "POST",
+    url: "/api/feedback",
+    headers: { "content-type": "application/json" },
+    body: {
+      feedbackType: "user_feedback",
+      category: "bug",
+      content: "阿卡丽出装按钮点完会循环",
+      queryId: "22222222-2222-4222-8222-222222222222",
+      seasonContextId: "set19-pbe"
+    }
+  });
+  assert.equal(unownedRes.statusCode, 200);
+  assert.equal(unownedRes.json().feedback.payload.linkedQuery, undefined);
+
+  // 4. Unauthenticated admin feedback API is rejected
+  const unauth = await invokeHandler(handler, { url: "/api/admin/feedback" });
+  assert.equal(unauth.statusCode, 404);
+
+  // 5. Authenticated admin reads feedback inbox + open counts
+  const listRes = await invokeHandler(handler, {
+    url: "/api/admin/feedback?source=user_feedback&status=open",
+    headers: { authorization: "Bearer secret-admin-token" }
+  });
+  assert.equal(listRes.statusCode, 200);
+  const listBody = listRes.json();
+  assert.equal(listBody.ok, true);
+  assert.equal(listBody.counts.open, 2);
+  assert.equal(listBody.items.length, 2);
+  assert.equal(listBody.items.some((item) => item.contact === "qq:123456"), true);
+
+  // 6. Dashboard summary includes live openUserFeedbacks count
+  const dashRes = await invokeHandler(handler, {
+    url: "/api/admin/dashboard?days=7",
+    headers: { authorization: "Bearer secret-admin-token" }
+  });
+  assert.equal(dashRes.json().dashboard.summary.openUserFeedbacks, 2);
+
+  // 7. Admin triages a feedback item to resolved with an internal note
+  const patchRes = await invokeHandler(handler, {
+    method: "PATCH",
+    url: `/api/admin/feedback/${encodeURIComponent(created.feedbackId)}`,
+    headers: {
+      authorization: "Bearer secret-admin-token",
+      "content-type": "application/json"
+    },
+    body: {
+      status: "resolved",
+      adminNote: "已排期至下版本"
+    }
+  });
+  assert.equal(patchRes.statusCode, 200);
+  const patched = patchRes.json();
+  assert.equal(patched.ok, true);
+  assert.equal(patched.item.status, "resolved");
+  assert.equal(patched.item.adminNote, "已排期至下版本");
+
+  // 8. Open count drops from 2 to 1 and resolved list contains the item
+  const resolvedRes = await invokeHandler(handler, {
+    url: "/api/admin/feedback?source=user_feedback&status=resolved",
+    headers: { authorization: "Bearer secret-admin-token" }
+  });
+  const resolvedBody = resolvedRes.json();
+  assert.equal(resolvedBody.counts.open, 1);
+  assert.equal(resolvedBody.counts.resolved, 1);
+  assert.equal(resolvedBody.items[0].feedbackId, created.feedbackId);
+
+  // 9. Admin pages & frontend index expose the redesigned UI & feedback entries
+  const basicAuth = `Basic ${Buffer.from("admin:secret-admin-token").toString("base64")}`;
+  const adminHtml = await invokeHandler(handler, { url: "/admin", headers: { authorization: basicAuth } });
+  assert.equal(adminHtml.statusCode, 200);
+  assert.match(adminHtml.text, /赛季内容管理/);
+  assert.match(adminHtml.text, /反馈收件箱/);
+  assert.match(adminHtml.text, /admin-theme-toggle/);
+
+  const homeHtml = await invokeHandler(handler, { url: "/" });
+  assert.equal(homeHtml.statusCode, 200);
+  assert.match(homeHtml.text, /id="feedback-dialog"/);
+  assert.match(homeHtml.text, /data-open-feedback/);
+
+  runtime.eventLoopMonitor?.disable?.();
+});
+
+test("SQLiteCacheStore supports updateFeedbackEvent and preserves user_feedback on excluded clear", async () => {
+  const store = await SQLiteCacheStore.open({ filePath: ":memory:" });
+  store.addFeedbackEvent("user_feedback", { category: "bug", content: "测试反馈" }, {
+    feedbackId: "uf_sqlite_1",
+    seasonContextId: "set19-pbe",
+    status: "open"
+  });
+  store.addFeedbackEvent("alias_candidate", { alias: "测试" }, {
+    feedbackId: "ac_sqlite_1",
+    seasonContextId: "set19-pbe",
+    status: "pending"
+  });
+
+  const updated = store.updateFeedbackEvent("uf_sqlite_1", {
+    status: "resolved",
+    payload: { adminNote: "已修复" }
+  });
+  assert.equal(updated.status, "resolved");
+  assert.equal(updated.payload.adminNote, "已修复");
+  assert.equal(updated.payload.content, "测试反馈");
+
+  const cleared = store.clearFeedbackEvents({
+    seasonContextId: "set19-pbe",
+    excludeFeedbackTypes: ["user_feedback"]
+  });
+  assert.equal(cleared, 1);
+  assert.equal(store.listFeedbackEvents({ seasonContextId: "set19-pbe" }).length, 1);
+  assert.equal(store.findFeedbackEventByFeedbackId("uf_sqlite_1")?.status, "resolved");
+});

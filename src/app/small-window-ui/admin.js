@@ -1,129 +1,78 @@
-const state = {
-  seasonContextId: "set17-live",
-  aliases: [],
-  profiles: [],
-  bindings: [],
-  currentComps: [],
-  enrichment: null
+const CATEGORY_LABELS = {
+  bug: "Bug / 回答出错",
+  data: "数据不准",
+  feature: "功能建议",
+  other: "其他",
+  recommendation: "出装卡评分",
+  explanation: "AI 回答评分"
 };
+
+const STATUS_LABELS = {
+  open: "待处理",
+  in_progress: "处理中",
+  resolved: "已解决",
+  ignored: "已忽略"
+};
+
+const RATING_LABELS = {
+  helpful: "有帮助",
+  unhelpful: "没帮助",
+  up: "有帮助",
+  down: "没帮助"
+};
+
+const state = {
+  activeView: "feedback",
+  seasonContextId: "set18-live",
+  feedbackSource: "user_feedback",
+  feedbackStatus: "open",
+  feedbackCategory: "",
+  feedbackSeasonScope: "all",
+  feedbackQuery: "",
+  feedbackItems: [],
+  selectedFeedbackId: null,
+  drawerStatus: "open",
+  aliases: [],
+  toolsLoaded: false
+};
+
 const $ = (selector) => document.querySelector(selector);
 
 async function request(path, options = {}) {
   const response = await fetch(path, {
+    credentials: "same-origin",
     ...options,
     headers: { "content-type": "application/json", ...(options.headers ?? {}) }
   });
-  const payload = await response.json();
+  const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload.error ?? `HTTP ${response.status}`);
   return payload;
 }
 
+let noticeTimer = null;
 function notify(message) {
   const notice = $("#notice");
   notice.textContent = message;
   notice.classList.add("visible");
-  window.setTimeout(() => notice.classList.remove("visible"), 2600);
+  window.clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => notice.classList.remove("visible"), 2600);
+}
+
+function fmtTime(iso) {
+  if (!iso) return "--";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "--";
+  return date.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  });
 }
 
 function seasonQuery(extra = {}) {
   return new URLSearchParams({ seasonContextId: state.seasonContextId, ...extra }).toString();
-}
-
-async function loadSeasons() {
-  const payload = await request("/api/season-contexts");
-  const select = $("#season-context");
-  select.replaceChildren(...payload.seasonContexts.map((context) => {
-    const option = document.createElement("option");
-    option.value = context.id;
-    option.textContent = `${context.label}${context.status === "coming_soon" ? " · 数据准备中" : ""}`;
-    option.disabled = !context.availability.available;
-    option.selected = context.id === payload.defaultSeasonContextId;
-    return option;
-  }));
-  state.seasonContextId = select.value;
-}
-
-async function loadAdminSeasons() {
-  const payload = await request("/api/admin/seasons");
-  $("#season-admin-cards").replaceChildren(...payload.seasonContexts.map((context) => {
-    const card = document.createElement("article");
-    card.className = "season-card";
-    const title = document.createElement("strong");
-    title.textContent = `${context.label}${context.isDefault ? " · 默认" : ""}`;
-    const status = document.createElement("span");
-    status.textContent = `状态 ${context.status} · ${context.availability.available ? "数据可用" : "数据不可用"}`;
-    const source = document.createElement("span");
-    source.textContent = `${context.source.provider} · queue ${context.source.queue} · patch ${context.source.effectivePatch}`;
-    card.append(title, status, source);
-    return card;
-  }));
-}
-
-function resetForm() {
-  $("#alias-form").reset();
-  $("#alias-id").value = "";
-  $("#alias-source").value = "admin";
-  $("#alias-enabled").checked = true;
-}
-
-function renderAliases() {
-  $("#alias-rows").replaceChildren(...state.aliases.map((alias) => {
-    const row = document.createElement("tr");
-    if (!alias.enabled) row.classList.add("disabled");
-    const selectorCell = document.createElement("td");
-    const selector = document.createElement("input");
-    selector.type = "checkbox";
-    selector.dataset.aliasSelect = alias.id;
-    selectorCell.append(selector);
-    row.append(selectorCell);
-    const values = [alias.alias, alias.entityType, alias.apiName, alias.source, alias.enabled ? "已启用" : "已停用"];
-    values.forEach((value, index) => {
-      const cell = document.createElement("td");
-      if (index === 2) {
-        const code = document.createElement("code");
-        code.textContent = value;
-        cell.append(code);
-      } else cell.textContent = value;
-      row.append(cell);
-    });
-    const actions = document.createElement("td");
-    actions.className = "row-actions";
-    for (const [label, action] of [["编辑", "edit"], [alias.enabled ? "停用" : "启用", "toggle"], ["删除", "delete"]]) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = label;
-      button.dataset.action = action;
-      button.dataset.id = alias.id;
-      actions.append(button);
-    }
-    row.append(actions);
-    return row;
-  }));
-}
-
-async function loadAliases() {
-  const filters = {
-    query: $("#alias-query").value,
-    entityType: $("#filter-type").value,
-    source: $("#filter-source").value,
-    enabled: $("#filter-status").value,
-    limit: "500"
-  };
-  Object.keys(filters).forEach((key) => { if (filters[key] === "") delete filters[key]; });
-  state.aliases = (await request(`/api/admin/aliases?${seasonQuery(filters)}`)).aliases;
-  renderAliases();
-}
-
-function aliasBody() {
-  return {
-    seasonContextId: state.seasonContextId,
-    alias: $("#alias-value").value,
-    entityType: $("#entity-type").value,
-    apiName: $("#api-name").value,
-    source: $("#alias-source").value,
-    enabled: $("#alias-enabled").checked,
-    confidence: 1
-  };
 }
 
 function downloadJson(filename, payload) {
@@ -134,352 +83,568 @@ function downloadJson(filename, payload) {
   URL.revokeObjectURL(link.href);
 }
 
-function nullableRating(selector) {
-  const value = $(selector).value;
-  return value === "" ? null : Number(value);
-}
-
-function profileBody(profile = null) {
-  return {
-    seasonContextId: state.seasonContextId,
-    profileKey: profile?.profileKey ?? $("#profile-key").value.trim(),
-    enabled: profile?.enabled ?? $("#profile-enabled").checked,
-    profile: {
-      difficulty: profile ? profile.difficulty : nullableRating("#profile-difficulty"),
-      beginnerFriendly: profile ? profile.beginnerFriendly : ($("#profile-beginner").value === "" ? null : $("#profile-beginner").value === "true"),
-      pivotDifficulty: profile ? profile.pivotDifficulty : nullableRating("#profile-pivot"),
-      positionDifficulty: profile ? profile.positionDifficulty : nullableRating("#profile-position"),
-      contestTolerance: profile ? profile.contestTolerance : nullableRating("#profile-contest"),
-      econDifficulty: profile ? profile.econDifficulty : nullableRating("#profile-econ"),
-      notes: profile ? profile.notes : $("#profile-notes").value.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean)
-    }
-  };
-}
-
-function resetProfileForm() {
-  $("#profile-form").reset();
-  $("#profile-key").readOnly = false;
-  $("#profile-enabled").checked = true;
-}
-
-function renderProfiles() {
-  $("#profile-rows").replaceChildren(...state.profiles.map((profile) => {
-    const row = document.createElement("tr");
-    if (!profile.enabled) row.classList.add("disabled");
-    const key = document.createElement("td");
-    const code = document.createElement("code");
-    code.textContent = profile.profileKey;
-    key.append(code);
-    const ratings = document.createElement("td");
-    ratings.textContent = `总体 ${profile.difficulty ?? "-"} · 转型 ${profile.pivotDifficulty ?? "-"} · 站位 ${profile.positionDifficulty ?? "-"} · 同行 ${profile.contestTolerance ?? "-"} · 经济 ${profile.econDifficulty ?? "-"} · 新手 ${profile.beginnerFriendly === null ? "-" : profile.beginnerFriendly ? "友好" : "不友好"}`;
-    const notes = document.createElement("td");
-    notes.textContent = (profile.notes ?? []).join("；") || "-";
-    const status = document.createElement("td");
-    status.textContent = `${profile.enabled ? "启用" : "停用"} · ${profile.source ?? "seed"}`;
-    const actions = document.createElement("td");
-    actions.className = "row-actions";
-    for (const [action, label] of [["edit", "编辑"], ["toggle", profile.enabled ? "停用" : "启用"], ["delete", "删除"]]) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.dataset.profileAction = action;
-      button.dataset.profileKey = profile.profileKey;
-      button.textContent = label;
-      actions.append(button);
-    }
-    row.append(key, ratings, notes, status, actions);
-    return row;
-  }));
-
-  const options = state.profiles.filter((profile) => profile.enabled).map((profile) => {
-    const option = document.createElement("option");
-    option.value = profile.profileKey;
-    option.textContent = profile.profileKey;
-    return option;
-  });
-  if (!options.length) {
-    const option = document.createElement("option");
-    option.value = "";
-    option.textContent = "请先新增并启用 Profile";
-    options.push(option);
-  }
-  $("#binding-profile").replaceChildren(...options);
-}
-
-async function loadProfiles() {
-  const payload = await request(`/api/admin/comp-profiles?${seasonQuery()}`);
-  const overrides = new Map(payload.overrides.map((profile) => [profile.profileKey, profile]));
-  state.profiles = [
-    ...payload.profiles.filter((profile) => !overrides.has(profile.profileKey)),
-    ...payload.overrides
-  ].sort((left, right) => left.profileKey.localeCompare(right.profileKey));
-  state.bindings = payload.bindings;
-  renderProfiles();
-}
-
-function editProfile(profile) {
-  $("#profile-key").value = profile.profileKey;
-  $("#profile-key").readOnly = true;
-  $("#profile-difficulty").value = profile.difficulty ?? "";
-  $("#profile-pivot").value = profile.pivotDifficulty ?? "";
-  $("#profile-position").value = profile.positionDifficulty ?? "";
-  $("#profile-contest").value = profile.contestTolerance ?? "";
-  $("#profile-econ").value = profile.econDifficulty ?? "";
-  $("#profile-beginner").value = profile.beginnerFriendly === null ? "" : String(profile.beginnerFriendly);
-  $("#profile-notes").value = (profile.notes ?? []).join("\n");
-  $("#profile-enabled").checked = profile.enabled;
-}
-
-$("#profile-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const editing = $("#profile-key").readOnly;
-  const body = profileBody();
-  await request(editing ? `/api/admin/comp-profiles/${body.profileKey}` : "/api/admin/comp-profiles", {
-    method: editing ? "PATCH" : "POST",
-    body: JSON.stringify(body)
-  });
-  resetProfileForm();
-  await Promise.all([loadProfiles(), loadAudit()]);
-  notify("Comp Profile 已保存并立即生效");
-});
-
-$("#profile-rows").addEventListener("click", async (event) => {
-  const button = event.target.closest("button[data-profile-key]");
-  if (!button) return;
-  const profile = state.profiles.find((entry) => entry.profileKey === button.dataset.profileKey);
-  if (!profile) return;
-  if (button.dataset.profileAction === "edit") return editProfile(profile);
-  if (button.dataset.profileAction === "delete") {
-    if (!window.confirm(`删除 Profile“${profile.profileKey}”及其数据库绑定？`)) return;
-    await request(`/api/admin/comp-profiles/${profile.profileKey}?${seasonQuery()}`, { method: "DELETE" });
+// Theme toggle
+function toggleTheme() {
+  const isDark = document.documentElement.dataset.adminTheme === "dark";
+  if (isDark) {
+    delete document.documentElement.dataset.adminTheme;
+    try { localStorage.setItem("tftclarity.admin.theme", "light"); } catch {}
   } else {
-    await request(`/api/admin/comp-profiles/${profile.profileKey}`, {
-      method: "PATCH",
-      body: JSON.stringify(profileBody({ ...profile, enabled: !profile.enabled }))
-    });
+    document.documentElement.dataset.adminTheme = "dark";
+    try { localStorage.setItem("tftclarity.admin.theme", "dark"); } catch {}
   }
-  await Promise.all([loadProfiles(), loadAudit()]);
-});
+}
 
-function renderCurrentComps() {
-  $("#profile-coverage").textContent = state.enrichment
-    ? `Profile 覆盖 ${state.enrichment.matched}/${state.enrichment.currentComps}（${(state.enrichment.coverage * 100).toFixed(1)}%），有效 Profile ${state.enrichment.profiles} 个。`
-    : "尚未读取当前阵容。";
-  $("#current-comp-rows").replaceChildren(...state.currentComps.map((comp) => {
-    const row = document.createElement("tr");
-    const identity = document.createElement("td");
-    const clusterId = String(comp.source?.clusterId ?? comp.clusterId ?? "");
-    identity.textContent = `${comp.name ?? comp.compId} · cluster ${clusterId}`;
-    const strategy = document.createElement("td");
-    strategy.className = "strategy-detail";
-    const strategyName = document.createElement("strong");
-    strategyName.textContent = comp.strategyDerivation?.strategy ?? comp.strategy ?? "-";
-    const reason = document.createElement("small");
-    reason.textContent = `${(comp.strategyDerivation?.reason ?? []).join("；")} · ${comp.strategyDerivation?.overrideVersion ?? comp.strategyDerivation?.algorithmVersion ?? "-"} · 置信度 ${comp.strategyDerivation?.confidence ?? "-"}`;
-    strategy.append(strategyName, reason);
-    const signature = document.createElement("td");
-    const signatureCode = document.createElement("code");
-    signatureCode.className = "signature";
-    signatureCode.title = comp.lineupSignature?.value ?? "";
-    signatureCode.textContent = `${comp.lineupSignature?.version ?? "-"} · ${comp.lineupSignature?.value ?? "-"}`;
-    signature.append(signatureCode);
-    const binding = document.createElement("td");
-    binding.textContent = `${comp.profileBinding?.status ?? "unmatched"}${comp.profileBinding?.profileKey ? ` · ${comp.profileBinding.profileKey}` : ""}${comp.profileBinding?.strategyOverride ? ` · 策略 ${comp.profileBinding.strategyOverride}` : ""}${comp.profileBinding?.confidence !== null && comp.profileBinding?.confidence !== undefined ? ` · ${comp.profileBinding.confidence}` : ""}`;
-    const actions = document.createElement("td");
-    const bind = document.createElement("button");
-    bind.type = "button";
-    bind.dataset.bindCluster = clusterId;
-    bind.textContent = comp.profileBinding?.status === "matched" ? "重新绑定" : "绑定";
-    bind.disabled = !clusterId;
-    actions.append(bind);
-    row.append(identity, strategy, signature, binding, actions);
-    return row;
+// Mobile sidebar
+function setSidebarOpen(open) {
+  $("#admin-sidebar").classList.toggle("open", open);
+  $("#sidebar-backdrop").hidden = !open;
+}
+
+// View switching
+function setActiveView(viewName, { updateHash = true } = {}) {
+  const target = viewName === "tools" ? "tools" : "feedback";
+  state.activeView = target;
+  $("#view-feedback").hidden = target !== "feedback";
+  $("#view-tools").hidden = target !== "tools";
+  $("#topbar-title").textContent = target === "feedback" ? "用户反馈" : "别名与缓存";
+  $("#topbar-subtitle").textContent = target === "feedback" ? "反馈收件箱" : "赛季内容管理";
+  for (const btn of document.querySelectorAll("[data-view-target]")) {
+    btn.classList.toggle("active", btn.dataset.viewTarget === target);
+  }
+  setSidebarOpen(false);
+  if (updateHash) {
+    const hash = target === "tools" ? "#tools" : "#feedback";
+    if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
+  }
+  if (target === "tools" && !state.toolsLoaded) {
+    state.toolsLoaded = true;
+    Promise.all([loadAdminSeasons(), loadAliases()]).catch((error) => notify(error.message));
+  }
+}
+
+async function loadSeasons() {
+  const payload = await request("/api/season-contexts");
+  const select = $("#season-context");
+  select.replaceChildren(...payload.seasonContexts.map((context) => {
+    const option = document.createElement("option");
+    option.value = context.id;
+    option.textContent = `${context.label}${context.status === "coming_soon" ? " · 准备中" : ""}`;
+    option.disabled = !context.availability.available;
+    option.selected = context.id === payload.defaultSeasonContextId;
+    return option;
   }));
-  if (!state.currentComps.length) {
+  state.seasonContextId = select.value;
+}
+
+// Feedback Inbox
+function categoryPillClass(category) {
+  if (category === "bug") return "pill pill-bug";
+  if (category === "data") return "pill pill-data";
+  if (category === "feature") return "pill pill-feature";
+  return "pill pill-other";
+}
+
+function statusPillClass(status) {
+  return `pill pill-${status || "open"}`;
+}
+
+function renderFeedbackCounts(counts = {}) {
+  $("#fb-count-open").textContent = String(counts.open ?? 0);
+  $("#fb-count-progress").textContent = String(counts.inProgress ?? 0);
+  $("#fb-count-resolved").textContent = String(counts.resolved ?? 0);
+  $("#fb-count-total").textContent = String(counts.total ?? 0);
+
+  const badge = $("#sidebar-feedback-badge");
+  const openCount = Number(counts.open ?? 0);
+  badge.textContent = openCount > 99 ? "99+" : String(openCount);
+  badge.hidden = openCount <= 0;
+}
+
+function renderFeedbackRows() {
+  const tbody = $("#feedback-rows");
+  if (!state.feedbackItems.length) {
     const row = document.createElement("tr");
     const cell = document.createElement("td");
     cell.colSpan = 5;
-    cell.textContent = "当前筛选条件下没有阵容。";
+    cell.className = "empty-cell";
+    cell.textContent = "当前筛选条件下没有反馈记录";
     row.append(cell);
-    $("#current-comp-rows").replaceChildren(row);
+    tbody.replaceChildren(row);
+    return;
   }
-  const queue = state.enrichment?.reviewQueue ?? [];
-  $("#profile-review-queue").replaceChildren(...(queue.length ? queue : [{ matchStatus: "empty", name: "当前没有待审核项" }]).map((entry) => {
-    const item = document.createElement("li");
-    item.textContent = `${entry.matchStatus} · ${entry.name ?? entry.clusterId ?? "-"}${entry.profileKey ? ` · ${entry.profileKey}` : ""}`;
-    return item;
+
+  tbody.replaceChildren(...state.feedbackItems.map((item) => {
+    const tr = document.createElement("tr");
+    tr.className = "clickable-row";
+    if (item.feedbackId === state.selectedFeedbackId) tr.classList.add("selected-row");
+    tr.dataset.feedbackId = item.feedbackId;
+
+    const tdCat = document.createElement("td");
+    const catPill = document.createElement("span");
+    catPill.className = categoryPillClass(item.category);
+    catPill.textContent = CATEGORY_LABELS[item.category] ?? item.category ?? "其他";
+    tdCat.append(catPill);
+
+    const tdBody = document.createElement("td");
+    const wrap = document.createElement("div");
+    wrap.className = "fb-preview";
+    const text = document.createElement("div");
+    text.className = "fb-preview-text";
+    if (item.sourceGroup === "user_feedback") {
+      text.textContent = item.content || "(无正文)";
+    } else {
+      const ratingText = RATING_LABELS[item.rating] ?? item.rating ?? "评分";
+      text.textContent = item.content ? `[${ratingText}] ${item.content}` : `[${ratingText}] 未填写具体原因`;
+    }
+    const meta = document.createElement("div");
+    meta.className = "fb-preview-meta";
+    const parts = [item.visitorBadge];
+    if (item.contact) parts.push(`联系: ${item.contact}`);
+    if (item.linkedQuery?.input) parts.push(`关联提问: ${item.linkedQuery.input.slice(0, 32)}`);
+    if (item.adminNote) parts.push(`备注: ${item.adminNote.slice(0, 28)}`);
+    meta.textContent = parts.join(" · ");
+    wrap.append(text, meta);
+    tdBody.append(wrap);
+
+    const tdSeason = document.createElement("td");
+    const code = document.createElement("code");
+    code.textContent = item.seasonContextId || "--";
+    tdSeason.append(code);
+
+    const tdStatus = document.createElement("td");
+    const stPill = document.createElement("span");
+    stPill.className = statusPillClass(item.status);
+    stPill.textContent = STATUS_LABELS[item.status] ?? item.status;
+    tdStatus.append(stPill);
+
+    const tdTime = document.createElement("td");
+    tdTime.className = "cell-time";
+    tdTime.textContent = fmtTime(item.createdAt);
+
+    tr.append(tdCat, tdBody, tdSeason, tdStatus, tdTime);
+    return tr;
   }));
 }
 
-async function loadCurrentComps(refresh = false) {
-  const matchStatus = $("#profile-match-filter").value;
-  const payload = await request(`/api/admin/comp-profiles/current-comps?${seasonQuery({
-    ...(matchStatus ? { matchStatus } : {}),
-    ...(refresh ? { refresh: "1" } : {})
-  })}`);
-  state.currentComps = payload.comps;
-  state.enrichment = payload.enrichment;
-  renderCurrentComps();
+async function loadFeedback({ silent = false } = {}) {
+  const params = new URLSearchParams({
+    source: state.feedbackSource,
+    status: state.feedbackStatus,
+    seasonContextId: state.feedbackSeasonScope === "current" ? state.seasonContextId : "all",
+    limit: "200"
+  });
+  if (state.feedbackCategory) params.set("category", state.feedbackCategory);
+  if (state.feedbackQuery.trim()) params.set("query", state.feedbackQuery.trim());
+
+  const payload = await request(`/api/admin/feedback?${params.toString()}`);
+  state.feedbackItems = payload.items ?? [];
+  renderFeedbackCounts(payload.counts ?? {});
+  renderFeedbackRows();
+  if (state.selectedFeedbackId) {
+    const active = state.feedbackItems.find((entry) => entry.feedbackId === state.selectedFeedbackId);
+    if (active) populateDrawer(active);
+  }
+  if (!silent) notify("反馈列表已刷新");
 }
 
-$("#current-comp-rows").addEventListener("click", async (event) => {
-  const button = event.target.closest("button[data-bind-cluster]");
-  if (!button) return;
-  const profileKey = $("#binding-profile").value;
-  if (!profileKey) return notify("请先选择一个已启用 Profile");
-  const payload = await request("/api/admin/comp-profiles/bind", {
-    method: "POST",
-    body: JSON.stringify({
-      seasonContextId: state.seasonContextId,
-      profileKey,
-      clusterId: button.dataset.bindCluster,
-      strategyOverride: $("#binding-strategy").value
-    })
+function setDrawerStatus(status) {
+  state.drawerStatus = status;
+  for (const btn of document.querySelectorAll("[data-drawer-status]")) {
+    btn.classList.toggle("active", btn.dataset.drawerStatus === status);
+  }
+}
+
+function populateDrawer(item) {
+  state.selectedFeedbackId = item.feedbackId;
+  $("#drawer-title").textContent = CATEGORY_LABELS[item.category] ?? "反馈详情";
+  $("#drawer-content").textContent = item.sourceGroup === "user_feedback"
+    ? (item.content || "(无正文)")
+    : `[${RATING_LABELS[item.rating] ?? item.rating ?? "评分"}] ${item.content || "用户未填写额外说明"}`;
+
+  const linkedWrap = $("#drawer-linked-wrap");
+  if (item.linkedQuery?.input || item.queryId) {
+    linkedWrap.hidden = false;
+    $("#drawer-linked-input").textContent = item.linkedQuery?.input || "(未记录输入)";
+    $("#drawer-linked-answer").textContent = item.linkedQuery?.answerPreview
+      ? `AI 回复摘要：${item.linkedQuery.answerPreview}`
+      : "";
+    $("#drawer-linked-id").textContent = item.queryId || item.linkedQuery?.queryId || "-";
+  } else {
+    linkedWrap.hidden = true;
+  }
+
+  $("#drawer-meta-category").textContent = CATEGORY_LABELS[item.category] ?? item.category ?? "-";
+  $("#drawer-meta-season").textContent = item.seasonContextId || "-";
+  $("#drawer-meta-time").textContent = fmtTime(item.createdAt);
+  $("#drawer-meta-contact").textContent = item.contact
+    ? `${item.visitorBadge} · ${item.contact}`
+    : `${item.visitorBadge} · 未留联系方式`;
+
+  setDrawerStatus(item.status || "open");
+  $("#drawer-admin-note").value = item.adminNote ?? "";
+}
+
+function openFeedbackDrawer(item) {
+  populateDrawer(item);
+  renderFeedbackRows();
+  $("#drawer-backdrop").hidden = false;
+  $("#feedback-drawer").classList.add("open");
+  $("#feedback-drawer").setAttribute("aria-hidden", "false");
+}
+
+function closeFeedbackDrawer() {
+  state.selectedFeedbackId = null;
+  $("#drawer-backdrop").hidden = true;
+  $("#feedback-drawer").classList.remove("open");
+  $("#feedback-drawer").setAttribute("aria-hidden", "true");
+  renderFeedbackRows();
+}
+
+async function saveFeedbackTriage() {
+  if (!state.selectedFeedbackId) return;
+  const saveBtn = $("#drawer-save");
+  saveBtn.disabled = true;
+  try {
+    await request(`/api/admin/feedback/${encodeURIComponent(state.selectedFeedbackId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        status: state.drawerStatus,
+        adminNote: $("#drawer-admin-note").value
+      })
+    });
+    notify("反馈状态已保存");
+    await loadFeedback({ silent: true });
+    closeFeedbackDrawer();
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    saveBtn.disabled = false;
+  }
+}
+
+// Streamlined Alias & Cache Tools
+async function loadAdminSeasons() {
+  const payload = await request("/api/admin/seasons");
+  $("#season-admin-cards").replaceChildren(...payload.seasonContexts.map((context) => {
+    const card = document.createElement("article");
+    card.className = "season-card";
+    const title = document.createElement("strong");
+    title.textContent = `${context.label}${context.isDefault ? " · 默认" : ""}`;
+    const status = document.createElement("span");
+    status.textContent = `${context.status} · ${context.availability.available ? "可用" : "不可用"} · patch ${context.source.effectivePatch}`;
+    card.append(title, status);
+    return card;
+  }));
+}
+
+function renderAliases() {
+  const tbody = $("#alias-rows");
+  if (!state.aliases.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 7;
+    cell.className = "empty-cell";
+    cell.textContent = "当前筛选条件下没有别名记录";
+    row.append(cell);
+    tbody.replaceChildren(row);
+    return;
+  }
+  tbody.replaceChildren(...state.aliases.map((alias) => {
+    const row = document.createElement("tr");
+    if (!alias.enabled) row.classList.add("disabled");
+    const selectorCell = document.createElement("td");
+    const selector = document.createElement("input");
+    selector.type = "checkbox";
+    selector.dataset.aliasSelect = alias.id;
+    selectorCell.append(selector);
+    row.append(selectorCell);
+
+    const tdAlias = document.createElement("td");
+    tdAlias.textContent = alias.alias;
+    const tdType = document.createElement("td");
+    tdType.textContent = alias.entityType === "unit" ? "英雄" : alias.entityType === "item" ? "装备" : "羁绊";
+    const tdApi = document.createElement("td");
+    const code = document.createElement("code");
+    code.textContent = alias.apiName;
+    tdApi.append(code);
+    const tdSource = document.createElement("td");
+    tdSource.textContent = alias.source || "-";
+    const tdStatus = document.createElement("td");
+    const pill = document.createElement("span");
+    pill.className = alias.enabled ? "pill pill-resolved" : "pill pill-ignored";
+    pill.textContent = alias.enabled ? "已启用" : "已停用";
+    tdStatus.append(pill);
+
+    const actions = document.createElement("td");
+    actions.className = "row-actions";
+    for (const [label, action, extra] of [["编辑", "edit", ""], [alias.enabled ? "停用" : "启用", "toggle", ""], ["删除", "delete", " danger"]]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `btn sm${extra}`;
+      button.textContent = label;
+      button.dataset.action = action;
+      button.dataset.id = alias.id;
+      actions.append(button);
+    }
+    row.append(tdAlias, tdType, tdApi, tdSource, tdStatus, actions);
+    return row;
+  }));
+}
+
+async function loadAliases() {
+  const filters = {
+    query: $("#alias-query").value,
+    entityType: $("#filter-type").value,
+    enabled: $("#filter-status").value,
+    limit: "500"
+  };
+  Object.keys(filters).forEach((key) => { if (filters[key] === "") delete filters[key]; });
+  state.aliases = (await request(`/api/admin/aliases?${seasonQuery(filters)}`)).aliases ?? [];
+  renderAliases();
+}
+
+function openAliasModal(alias = null) {
+  const dialog = $("#alias-dialog");
+  $("#alias-dialog-title").textContent = alias ? "编辑别名" : "新增别名";
+  $("#alias-id").value = alias?.id ?? "";
+  $("#alias-value").value = alias?.alias ?? "";
+  $("#entity-type").value = alias?.entityType ?? "unit";
+  $("#api-name").value = alias?.apiName ?? "";
+  $("#alias-source").value = alias?.source ?? "admin";
+  $("#alias-enabled").checked = alias ? Boolean(alias.enabled) : true;
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.setAttribute("open", "");
+  $("#alias-value").focus();
+}
+
+function closeAliasModal() {
+  const dialog = $("#alias-dialog");
+  if (typeof dialog.close === "function" && dialog.open) dialog.close();
+  else dialog.removeAttribute("open");
+}
+
+// Event bindings
+$("#admin-theme-toggle").addEventListener("click", toggleTheme);
+$("#mobile-menu-btn").addEventListener("click", () => setSidebarOpen(true));
+$("#sidebar-backdrop").addEventListener("click", () => setSidebarOpen(false));
+
+for (const btn of document.querySelectorAll("[data-view-target]")) {
+  btn.addEventListener("click", () => setActiveView(btn.dataset.viewTarget));
+}
+
+for (const tile of document.querySelectorAll("[data-fb-status-tile]")) {
+  tile.addEventListener("click", () => {
+    state.feedbackStatus = tile.dataset.fbStatusTile;
+    for (const other of document.querySelectorAll("[data-fb-status-tile]")) {
+      other.classList.toggle("active", other === tile);
+    }
+    loadFeedback({ silent: true }).catch((error) => notify(error.message));
   });
-  $("#profile-preview").textContent = JSON.stringify(payload.preview, null, 2);
-  await Promise.all([loadProfiles(), loadCurrentComps(), loadAudit()]);
-  notify("阵容绑定已按服务端当前 lineupSignature 验证并生效");
+}
+
+for (const btn of document.querySelectorAll("[data-fb-source]")) {
+  btn.addEventListener("click", () => {
+    state.feedbackSource = btn.dataset.fbSource;
+    for (const other of document.querySelectorAll("[data-fb-source]")) {
+      other.classList.toggle("active", other === btn);
+    }
+    loadFeedback({ silent: true }).catch((error) => notify(error.message));
+  });
+}
+
+let searchTimer = null;
+$("#fb-search").addEventListener("input", () => {
+  state.feedbackQuery = $("#fb-search").value;
+  window.clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(() => {
+    loadFeedback({ silent: true }).catch((error) => notify(error.message));
+  }, 180);
 });
 
-$("#load-current-comps").addEventListener("click", () => loadCurrentComps(true));
-$("#profile-match-filter").addEventListener("change", () => loadCurrentComps());
-$("#cancel-profile-edit").addEventListener("click", resetProfileForm);
-$("#export-profiles").addEventListener("click", async () => downloadJson(
-  `tftclarity-${state.seasonContextId}-profiles.json`,
-  await request(`/api/admin/comp-profiles/export?${seasonQuery()}`)
-));
-$("#backup-profiles").addEventListener("click", async () => downloadJson(
-  `tftclarity-${state.seasonContextId}-profile-backup.json`,
-  await request(`/api/admin/comp-profiles/backup?${seasonQuery()}`)
-));
-$("#import-profiles").addEventListener("change", async (event) => {
-  const file = event.target.files[0];
-  if (!file) return;
-  const parsed = JSON.parse(await file.text());
-  const profiles = Array.isArray(parsed) ? parsed : parsed.profiles;
-  const payload = await request("/api/admin/comp-profiles/import", {
-    method: "POST",
-    body: JSON.stringify({ seasonContextId: state.seasonContextId, profiles })
-  });
-  await Promise.all([loadProfiles(), loadAudit()]);
-  notify(`已导入 ${payload.imported} 个 Comp Profile`);
+$("#fb-category").addEventListener("change", () => {
+  state.feedbackCategory = $("#fb-category").value;
+  loadFeedback({ silent: true }).catch((error) => notify(error.message));
 });
+
+$("#fb-season-scope").addEventListener("change", () => {
+  state.feedbackSeasonScope = $("#fb-season-scope").value;
+  loadFeedback({ silent: true }).catch((error) => notify(error.message));
+});
+
+$("#reload-feedback").addEventListener("click", () => {
+  loadFeedback().catch((error) => notify(error.message));
+});
+
+$("#feedback-rows").addEventListener("click", (event) => {
+  const row = event.target.closest("tr[data-feedback-id]");
+  if (!row) return;
+  const item = state.feedbackItems.find((entry) => entry.feedbackId === row.dataset.feedbackId);
+  if (item) openFeedbackDrawer(item);
+});
+
+for (const btn of document.querySelectorAll("[data-drawer-status]")) {
+  btn.addEventListener("click", () => setDrawerStatus(btn.dataset.drawerStatus));
+}
+
+$("#drawer-close").addEventListener("click", closeFeedbackDrawer);
+$("#drawer-cancel").addEventListener("click", closeFeedbackDrawer);
+$("#drawer-backdrop").addEventListener("click", closeFeedbackDrawer);
+$("#drawer-save").addEventListener("click", saveFeedbackTriage);
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    if ($("#feedback-drawer").classList.contains("open")) closeFeedbackDrawer();
+    setSidebarOpen(false);
+  }
+});
+
+// Alias & cache events
+$("#open-alias-modal").addEventListener("click", () => openAliasModal());
+$("#alias-dialog-close").addEventListener("click", closeAliasModal);
+$("#cancel-edit").addEventListener("click", closeAliasModal);
 
 $("#alias-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const id = $("#alias-id").value;
-  await request(id ? `/api/admin/aliases/${id}` : "/api/admin/aliases", {
-    method: id ? "PATCH" : "POST",
-    body: JSON.stringify(aliasBody())
-  });
-  resetForm();
-  await loadAliases();
-  notify(id ? "别名已更新并即时生效" : "别名已新增并即时生效");
+  try {
+    await request(id ? `/api/admin/aliases/${id}` : "/api/admin/aliases", {
+      method: id ? "PATCH" : "POST",
+      body: JSON.stringify({
+        seasonContextId: state.seasonContextId,
+        alias: $("#alias-value").value,
+        entityType: $("#entity-type").value,
+        apiName: $("#api-name").value,
+        source: $("#alias-source").value,
+        enabled: $("#alias-enabled").checked,
+        confidence: 1
+      })
+    });
+    closeAliasModal();
+    await loadAliases();
+    notify(id ? "别名已更新" : "别名已新增");
+  } catch (error) {
+    notify(error.message);
+  }
 });
 
 $("#alias-rows").addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-id]");
   if (!button) return;
   const alias = state.aliases.find((entry) => String(entry.id) === button.dataset.id);
-  if (button.dataset.action === "edit") {
-    $("#alias-id").value = alias.id;
-    $("#alias-value").value = alias.alias;
-    $("#entity-type").value = alias.entityType;
-    $("#api-name").value = alias.apiName;
-    $("#alias-source").value = alias.source;
-    $("#alias-enabled").checked = alias.enabled;
-    return;
+  if (!alias) return;
+  if (button.dataset.action === "edit") return openAliasModal(alias);
+  try {
+    if (button.dataset.action === "delete") {
+      if (!window.confirm(`删除俗称“${alias.alias}”？`)) return;
+      await request(`/api/admin/aliases/${alias.id}?${seasonQuery()}`, { method: "DELETE" });
+      notify("别名已删除");
+    } else {
+      await request(`/api/admin/aliases/${alias.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ ...alias, seasonContextId: state.seasonContextId, enabled: !alias.enabled })
+      });
+      notify(alias.enabled ? "已停用" : "已启用");
+    }
+    await loadAliases();
+  } catch (error) {
+    notify(error.message);
   }
-  if (button.dataset.action === "delete") {
-    if (!window.confirm(`删除俗称“${alias.alias}”？`)) return;
-    await request(`/api/admin/aliases/${alias.id}?${seasonQuery()}`, { method: "DELETE" });
-  } else {
-    await request(`/api/admin/aliases/${alias.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ ...alias, seasonContextId: state.seasonContextId, enabled: !alias.enabled })
-    });
-  }
-  await loadAliases();
 });
 
 $("#match-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const payload = await request("/api/admin/aliases/match", {
-    method: "POST",
-    body: JSON.stringify({ seasonContextId: state.seasonContextId, input: $("#match-input").value })
-  });
-  $("#match-result").textContent = payload.matched
-    ? payload.matches.map((match) => `${match.alias} → ${match.apiName}`).join("；")
-    : "未命中任何已启用数据库别名";
+  try {
+    const payload = await request("/api/admin/aliases/match", {
+      method: "POST",
+      body: JSON.stringify({ seasonContextId: state.seasonContextId, input: $("#match-input").value })
+    });
+    $("#match-result").textContent = payload.matched
+      ? payload.matches.map((match) => `${match.alias} → ${match.apiName}`).join("；")
+      : "未命中数据库别名";
+  } catch (error) {
+    notify(error.message);
+  }
 });
 
 $("#import-aliases").addEventListener("change", async (event) => {
   const file = event.target.files[0];
   if (!file) return;
-  const parsed = JSON.parse(await file.text());
-  const aliases = Array.isArray(parsed) ? parsed : parsed.aliases;
-  const result = await request("/api/admin/aliases/import", {
-    method: "POST",
-    body: JSON.stringify({ seasonContextId: state.seasonContextId, aliases })
-  });
-  await loadAliases();
-  notify(`已导入 ${result.imported} 条别名`);
+  try {
+    const parsed = JSON.parse(await file.text());
+    const aliases = Array.isArray(parsed) ? parsed : parsed.aliases;
+    const result = await request("/api/admin/aliases/import", {
+      method: "POST",
+      body: JSON.stringify({ seasonContextId: state.seasonContextId, aliases })
+    });
+    await loadAliases();
+    notify(`已导入 ${result.imported} 条别名`);
+  } catch (error) {
+    notify(error.message);
+  }
 });
 
-$("#export-aliases").addEventListener("click", async () => downloadJson(
-  `tftclarity-${state.seasonContextId}-aliases.json`,
-  await request(`/api/admin/aliases/export?${seasonQuery()}`)
-));
-$("#backup-aliases").addEventListener("click", async () => downloadJson(
-  `tftclarity-${state.seasonContextId}-alias-backup.json`,
-  await request(`/api/admin/aliases/backup?${seasonQuery()}`)
-));
+$("#export-aliases").addEventListener("click", async () => {
+  try {
+    downloadJson(
+      `tftclarity-${state.seasonContextId}-aliases.json`,
+      await request(`/api/admin/aliases/export?${seasonQuery()}`)
+    );
+  } catch (error) {
+    notify(error.message);
+  }
+});
 
 async function reviewSelected(enabled) {
   const ids = [...document.querySelectorAll("[data-alias-select]:checked")].map((input) => Number(input.dataset.aliasSelect));
-  const payload = await request("/api/admin/aliases/review-batch", {
-    method: "POST",
-    body: JSON.stringify({ seasonContextId: state.seasonContextId, ids, enabled })
-  });
-  await loadAliases();
-  notify(`已更新 ${payload.updated} 条候选别名`);
+  if (!ids.length) return notify("请先勾选别名");
+  try {
+    const payload = await request("/api/admin/aliases/review-batch", {
+      method: "POST",
+      body: JSON.stringify({ seasonContextId: state.seasonContextId, ids, enabled })
+    });
+    await loadAliases();
+    notify(`已更新 ${payload.updated} 条别名`);
+  } catch (error) {
+    notify(error.message);
+  }
 }
 
 $("#approve-selected").addEventListener("click", () => reviewSelected(true));
 $("#disable-selected").addEventListener("click", () => reviewSelected(false));
-$("#catalog-audit-button").addEventListener("click", async () => {
-  const payload = await request(`/api/admin/item-catalog-audit?${seasonQuery()}`);
-  $("#catalog-result").textContent = JSON.stringify(payload.summary, null, 2);
-});
-$("#clear-cache").addEventListener("click", async () => {
-  const payload = await request("/api/admin/cache/clear", { method: "POST", body: JSON.stringify({ seasonContextId: state.seasonContextId }) });
-  $("#catalog-result").textContent = JSON.stringify(payload.cleared, null, 2);
-});
+$("#reload-aliases").addEventListener("click", () => loadAliases().catch((e) => notify(e.message)));
+$("#alias-query").addEventListener("input", () => loadAliases().catch((e) => notify(e.message)));
+$("#filter-type").addEventListener("change", () => loadAliases().catch((e) => notify(e.message)));
+$("#filter-status").addEventListener("change", () => loadAliases().catch((e) => notify(e.message)));
 
-async function loadAudit() {
-  const payload = await request(`/api/admin/audit?${seasonQuery({ limit: "100" })}`);
-  $("#audit-rows").replaceChildren(...payload.audits.map((audit) => {
-    const item = document.createElement("li");
-    item.textContent = `${audit.createdAt} · ${audit.action} ${audit.entityType}${audit.entityId ? ` #${audit.entityId}` : ""}`;
-    return item;
-  }));
-}
+$("#clear-cache").addEventListener("click", async () => {
+  try {
+    await request("/api/admin/cache/clear", {
+      method: "POST",
+      body: JSON.stringify({ seasonContextId: state.seasonContextId })
+    });
+    notify("当前赛季缓存已刷新");
+  } catch (error) {
+    notify(error.message);
+  }
+});
 
 $("#season-context").addEventListener("change", async (event) => {
   state.seasonContextId = event.target.value;
-  resetForm();
-  resetProfileForm();
-  state.currentComps = [];
-  state.enrichment = null;
-  renderCurrentComps();
-  await Promise.all([loadAliases(), loadProfiles(), loadAudit()]);
+  if (state.feedbackSeasonScope === "current") {
+    await loadFeedback({ silent: true }).catch((e) => notify(e.message));
+  }
+  if (state.toolsLoaded) {
+    await loadAliases().catch((e) => notify(e.message));
+  }
 });
-$("#reload-aliases").addEventListener("click", loadAliases);
-$("#reload-audit").addEventListener("click", loadAudit);
-$("#cancel-edit").addEventListener("click", resetForm);
 
+// Boot
 try {
   await loadSeasons();
-  await Promise.all([loadAdminSeasons(), loadAliases(), loadProfiles(), loadAudit()]);
+  const initialView = window.location.hash === "#tools" ? "tools" : "feedback";
+  setActiveView(initialView, { updateHash: false });
+  await loadFeedback({ silent: true });
 } catch (error) {
   notify(error.message);
 }

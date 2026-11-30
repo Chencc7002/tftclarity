@@ -681,9 +681,28 @@ export class MemoryCacheStore {
     return entry ? cloneValue(entry) : null;
   }
 
+  updateFeedbackEvent(feedbackId, patch = {}) {
+    const id = String(feedbackId ?? "").trim();
+    if (!id) return null;
+    const entry = this.feedbackEvents
+      .slice()
+      .reverse()
+      .find((event) => event.feedbackId === id || event.payload?.feedbackId === id);
+    if (!entry) return null;
+    if (patch.status !== undefined) entry.status = String(patch.status);
+    if (patch.reason !== undefined) entry.reason = patch.reason === null ? null : String(patch.reason);
+    if (patch.payload && typeof patch.payload === "object") {
+      entry.payload = cloneValue({ ...(entry.payload ?? {}), ...patch.payload });
+    }
+    entry.updatedAt = patch.updatedAt ?? new Date(this.now()).toISOString();
+    return cloneValue(entry);
+  }
+
   clearFeedbackEvents(options = {}) {
+    const excluded = new Set(Array.isArray(options.excludeFeedbackTypes) ? options.excludeFeedbackTypes.map(String) : []);
     const before = this.feedbackEvents.length;
     this.feedbackEvents = this.feedbackEvents.filter((entry) => {
+      if (excluded.size && excluded.has(entry.feedbackType)) return true;
       if (options.seasonContextId && entry.seasonContextId !== seasonFromOptions(options)) return true;
       if (options.feedbackType && entry.feedbackType !== options.feedbackType) return true;
       if (options.status && entry.status !== options.status) return true;
@@ -1218,6 +1237,13 @@ export class JsonFileCacheStore extends MemoryCacheStore {
   async findFeedbackEventByFeedbackId(feedbackId) {
     await this._ensureLoaded();
     return super.findFeedbackEventByFeedbackId(feedbackId);
+  }
+
+  async updateFeedbackEvent(feedbackId, patch = {}) {
+    await this._ensureLoaded();
+    const updated = super.updateFeedbackEvent(feedbackId, patch);
+    if (updated) await this._save();
+    return updated;
   }
 
   async clearFeedbackEvents(options = {}) {

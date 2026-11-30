@@ -251,10 +251,15 @@ export function aggregateAdminDashboardMetrics({
 
   let positiveFeedbacks = 0;
   let negativeFeedbacks = 0;
+  let userFeedbacks = 0;
   for (const fb of feedbacks) {
+    if (fb.feedbackType === "user_feedback") userFeedbacks += 1;
     if (fb.rating === "helpful" || fb.rating === "up" || fb.rating === "positive") positiveFeedbacks += 1;
     else if (fb.rating === "unhelpful" || fb.rating === "down" || fb.rating === "negative") negativeFeedbacks += 1;
   }
+  const openUserFeedbacks = (Array.isArray(feedbackEvents) ? feedbackEvents : []).filter((fb) => (
+    fb?.feedbackType === "user_feedback" && ["open", "pending"].includes(String(fb.status ?? "open"))
+  )).length;
 
   const totalInput = totalCached + totalUncached;
   const totalQueries = queries.length;
@@ -360,7 +365,9 @@ export function aggregateAdminDashboardMetrics({
       p95DurationMs: percentile(durations, 95),
       totalFeedbacks: feedbacks.length,
       positiveFeedbacks,
-      negativeFeedbacks
+      negativeFeedbacks,
+      userFeedbacks,
+      openUserFeedbacks
     },
     tokens: {
       totalCalls,

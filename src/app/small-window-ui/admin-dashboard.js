@@ -170,6 +170,13 @@ function renderKpis(dashboard) {
 
   $("#kpi-perf").textContent = summary.totalQueries > 0 ? `P95 ${fmtMs(summary.p95DurationMs)}` : "--";
   $("#kpi-perf-sub").textContent = `均耗时 ${fmtMs(summary.avgDurationMs)} · 缓存 ${fmtPct(summary.cacheHitRate)} · 赞 ${fmtInt(summary.positiveFeedbacks)} / 踩 ${fmtInt(summary.negativeFeedbacks)}`;
+
+  const feedbackBadge = $("#sidebar-feedback-badge");
+  if (feedbackBadge) {
+    const openCount = Number(summary.openUserFeedbacks ?? 0);
+    feedbackBadge.textContent = openCount > 99 ? "99+" : String(openCount);
+    feedbackBadge.hidden = openCount <= 0;
+  }
 }
 
 function svgEl(tag, attrs = {}) {
@@ -670,6 +677,28 @@ function bindEvents() {
 
   $("#refresh-btn").addEventListener("click", () => refreshDashboard());
   $("#export-json-btn").addEventListener("click", exportJson);
+
+  $("#admin-theme-toggle")?.addEventListener("click", () => {
+    const isDark = document.documentElement.dataset.adminTheme === "dark";
+    if (isDark) {
+      delete document.documentElement.dataset.adminTheme;
+      try { localStorage.setItem("tftclarity.admin.theme", "light"); } catch {}
+    } else {
+      document.documentElement.dataset.adminTheme = "dark";
+      try { localStorage.setItem("tftclarity.admin.theme", "dark"); } catch {}
+    }
+  });
+
+  const setSidebarOpen = (open) => {
+    $("#admin-sidebar")?.classList.toggle("open", open);
+    const backdrop = $("#sidebar-backdrop");
+    if (backdrop) backdrop.hidden = !open;
+  };
+  $("#mobile-menu-btn")?.addEventListener("click", () => setSidebarOpen(true));
+  $("#sidebar-backdrop")?.addEventListener("click", () => setSidebarOpen(false));
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") setSidebarOpen(false);
+  });
 
   for (const btn of document.querySelectorAll(".seg-btn")) {
     btn.addEventListener("click", () => {

@@ -12,7 +12,7 @@ export const PERSISTENT_REPOSITORY_METHODS = Object.freeze({
     "addLlmUsageEvent",
     "listLlmUsageEvents"
   ],
-  feedback: ["addFeedbackEvent", "findFeedbackEventByFeedbackId", "listFeedbackEvents", "clearFeedbackEvents"],
+  feedback: ["addFeedbackEvent", "findFeedbackEventByFeedbackId", "listFeedbackEvents", "updateFeedbackEvent", "clearFeedbackEvents"],
   audit: ["addAdminAudit", "listAdminAudits"],
   stats: ["getCompTrendHistory", "setCompTrendHistory"]
 });

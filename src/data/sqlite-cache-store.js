@@ -1660,21 +1660,30 @@ export class SQLiteCacheStore {
 
   listFeedbackEvents(options = {}) {
     const limit = positiveInteger(options.limit, 100);
+    const clauses = [];
+    const params = [];
+    if (options.seasonContextId ?? options.season_context_id) {
+      clauses.push("season_context_id = ?");
+      params.push(normalizeSeasonContextId(options.seasonContextId ?? options.season_context_id));
+    }
+    if (options.feedbackType) {
+      clauses.push("feedback_type = ?");
+      params.push(String(options.feedbackType));
+    }
+    if (options.status) {
+      clauses.push("status = ?");
+      params.push(String(options.status));
+    }
+    const where = clauses.length ? ` WHERE ${clauses.join(" AND ")}` : "";
     const rows = bindAll(this.database.prepare(`
       SELECT id, season_context_id, feedback_id, query_id, visitor_scope, feedback_target,
              feedback_type, rating, card_index, reason, payload_json,
              status, created_at, updated_at
-      FROM feedback_events
+      FROM feedback_events${where}
       ORDER BY id DESC
       LIMIT ?
-    `), [limit]);
-    return rows
-      .map(rowToFeedbackEvent)
-      .filter((entry) => {
-        if (options.feedbackType && entry.feedbackType !== options.feedbackType) return false;
-        if (options.status && entry.status !== options.status) return false;
-        return true;
-      });
+    `), [...params, limit]);
+    return rows.map(rowToFeedbackEvent);
   }
 
   findFeedbackEventByFeedbackId(feedbackId) {
@@ -1688,6 +1697,27 @@ export class SQLiteCacheStore {
       WHERE feedback_id = ?
     `), [id]);
     return row ? rowToFeedbackEvent(row) : null;
+  }
+
+  updateFeedbackEvent(feedbackId, patch = {}) {
+    const id = String(feedbackId ?? "").trim();
+    if (!id) return null;
+    const existing = this.findFeedbackEventByFeedbackId(id);
+    if (!existing) return null;
+    const nextStatus = patch.status !== undefined ? String(patch.status) : existing.status;
+    const nextReason = patch.reason !== undefined
+      ? (patch.reason === null ? null : String(patch.reason))
+      : existing.reason;
+    const nextPayload = patch.payload && typeof patch.payload === "object"
+      ? cloneValue({ ...(existing.payload ?? {}), ...patch.payload })
+      : existing.payload;
+    const updatedAt = patch.updatedAt ?? new Date(this.now()).toISOString();
+    bindRun(this.database.prepare(`
+      UPDATE feedback_events
+      SET status = ?, reason = ?, payload_json = ?, updated_at = ?
+      WHERE feedback_id = ?
+    `), [nextStatus, nextReason, JSON.stringify(nextPayload), updatedAt, id]);
+    return this.findFeedbackEventByFeedbackId(id);
   }
 
   clearFeedbackEvents(options = {}) {
@@ -1704,6 +1734,11 @@ export class SQLiteCacheStore {
     if (options.status) {
       clauses.push("status = ?");
       params.push(String(options.status));
+    }
+    if (Array.isArray(options.excludeFeedbackTypes) && options.excludeFeedbackTypes.length) {
+      const types = options.excludeFeedbackTypes.map(String);
+      clauses.push(`feedback_type NOT IN (${types.map(() => "?").join(", ")})`);
+      params.push(...types);
     }
     const where = clauses.length ? ` WHERE ${clauses.join(" AND ")}` : "";
     return Number(bindRun(this.database.prepare(`DELETE FROM feedback_events${where}`), params)?.changes ?? 0);
