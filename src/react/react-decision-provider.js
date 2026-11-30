@@ -2,6 +2,10 @@ import { selectedEntityConfirmation } from "./entity-confirmation.js";
 import { validateReactAction } from "./react-action.js";
 import { requestedEquipmentCategoryScope } from "../domain/tft/equipment-category-scope.js";
 import {
+  compactEvidenceEntryForModel,
+  compactEvidenceValueForModel
+} from "./compact-evidence-for-model.js";
+import {
   applyUnitPlayCandidateDecisionProfile,
   validateUnitPlayCandidateDecisionRequest
 } from "./unit-play-candidate-projection.js";
@@ -101,7 +105,9 @@ function contentFromPayload(payload) {
 
 function parseJsonContent(content) {
   if (content && typeof content === "object") return content;
-  const text = String(content ?? "").trim();
+  const text = String(content ?? "")
+    .replace(/<think>[\s\S]*?<\/think>/giu, "")
+    .trim();
   if (!text) throw new TypeError("react decision response was empty");
   try {
     return JSON.parse(text);
@@ -115,6 +121,19 @@ function parseJsonContent(content) {
     if (first >= 0 && last > first) return JSON.parse(withoutFence.slice(first, last + 1));
     throw new TypeError("react decision response did not contain valid JSON");
   }
+}
+
+function thinkingRequestParams(model, thinkingMode) {
+  const mode = String(thinkingMode ?? "").trim().toLowerCase();
+  if (!mode) return {};
+  const id = String(model ?? "").trim().toLowerCase();
+  if (/^(?:qwen-turbo|doubao-1\.5-|doubao-lite|gpt-4\.1|glm-4-flash|llama|mistral|tngtech\/)/u.test(id)) {
+    return {};
+  }
+  if (/^(?:qwen3(?:\.\d+)?[-/]|qwen-flash)/u.test(id)) {
+    return { enable_thinking: mode !== "disabled" };
+  }
+  return { thinking: { type: mode } };
 }
 
 function stableJsonValue(value) {
@@ -148,7 +167,9 @@ function stableJson(value) {
 }
 
 function historicalEvidence(entries = []) {
-  return entries.filter((entry) => entry?.temporalStatus === "historical");
+  return entries
+    .filter((entry) => entry?.temporalStatus === "historical")
+    .map(compactEvidenceEntryForModel);
 }
 
 function quotedMetricGuidance(entries = [], bridgeContext) {
@@ -332,25 +353,6 @@ function intentAdvisoryGuidance(advisory) {
   ].join("\n") }];
 }
 
-function omitUiOnlyExtraBuilds(value) {
-  if (!value || typeof value !== "object") return value;
-  let changed = false;
-  const copy = { ...value };
-  if ("extraBuilds" in copy) {
-    delete copy.extraBuilds;
-    changed = true;
-  }
-  if (Array.isArray(copy.results) && copy.results.some((entry) => entry && typeof entry === "object" && "extraBuilds" in entry)) {
-    copy.results = copy.results.map((entry) => {
-      if (!entry || typeof entry !== "object" || !("extraBuilds" in entry)) return entry;
-      const { extraBuilds: _omit, ...rest } = entry;
-      return rest;
-    });
-    changed = true;
-  }
-  return changed ? copy : value;
-}
-
 function transcriptEventValue(event) {
   const value = event?.value ?? null;
   if (
@@ -359,7 +361,7 @@ function transcriptEventValue(event) {
     && value?.evidence
   ) {
     const { value: _duplicatedToolValue, ...compactValue } = value;
-    const evidenceValue = omitUiOnlyExtraBuilds(compactValue.evidence?.value);
+    const evidenceValue = compactEvidenceValueForModel(compactValue.evidence?.value);
     if (evidenceValue !== compactValue.evidence?.value) {
       return {
         ...compactValue,
@@ -593,7 +595,7 @@ export function createReactDecisionProvider(options = {}) {
             ...(options.includeResponseFormat === false
               ? {}
               : { response_format: { type: "json_object" } }),
-            ...(options.thinkingMode ? { thinking: { type: options.thinkingMode } } : {})
+            ...thinkingRequestParams(options.model, options.thinkingMode)
           }),
           signal: controller.signal
         });

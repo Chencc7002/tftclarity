@@ -7,6 +7,7 @@ export const ADMIN_MODEL_PRICING_PER_1M = Object.freeze({
   "deepseek-v4-pro": { input: 0.55, cachedInput: 0.055, output: 2.19 },
   "deepseek-chat": { input: 0.27, cachedInput: 0.07, output: 1.10 },
   "deepseek-reasoner": { input: 0.55, cachedInput: 0.14, output: 2.19 },
+  "doubao-seed-2-0-mini": { input: 0.0276, cachedInput: 0.0055, output: 0.2759 },
   "qwen-turbo-latest": { input: 0.05, cachedInput: 0.01, output: 0.20 },
   "qwen3-flash": { input: 0.05, cachedInput: 0.01, output: 0.20 },
   "gemini-2.5-flash-lite": { input: 0.10, cachedInput: 0.025, output: 0.40 },
@@ -25,6 +26,7 @@ export function pricingForModel(model) {
   if (key.includes("deepseek") && key.includes("flash")) return ADMIN_MODEL_PRICING_PER_1M["deepseek-flash"];
   if (key.includes("deepseek") && key.includes("pro")) return ADMIN_MODEL_PRICING_PER_1M["deepseek-v4-pro"];
   if (key.includes("deepseek")) return ADMIN_MODEL_PRICING_PER_1M["deepseek-chat"];
+  if (key.includes("doubao") && key.includes("mini")) return ADMIN_MODEL_PRICING_PER_1M["doubao-seed-2-0-mini"];
   if (key.includes("qwen") && (key.includes("turbo") || key.includes("flash"))) return ADMIN_MODEL_PRICING_PER_1M["qwen-turbo-latest"];
   if (key.includes("gemini") && key.includes("lite")) return ADMIN_MODEL_PRICING_PER_1M["gemini-2.5-flash-lite"];
   if (key.includes("glm") && key.includes("flash")) return ADMIN_MODEL_PRICING_PER_1M["glm-4-flash"];

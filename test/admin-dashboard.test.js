@@ -192,6 +192,14 @@ test("aggregateAdminDashboardMetrics computes UV/DAU, KV Cache savings, daily se
   assert.equal(empty.summary.totalQueries, 0);
   assert.equal(empty.tokens.cacheHitRate, 0);
   assert.equal(empty.dailySeries.length, 3);
+
+  const doubaoCost = estimateLlmUsageCostUsd("doubao-seed-2-0-mini-260428", {
+    cachedInputTokens: 8500,
+    uncachedInputTokens: 500,
+    outputTokens: 100
+  });
+  const expectedDoubaoCost = ((8500 * 0.0055) + (500 * 0.0276) + (100 * 0.2759)) / 1_000_000;
+  assert.ok(Math.abs(doubaoCost - expectedDoubaoCost) < 1e-9);
 });
 
 test("SQLiteCacheStore persists and queries llm_usage_events and query event summaries", async () => {

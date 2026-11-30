@@ -756,15 +756,12 @@ test("unit build recommendation keeps core top-3 cards intact and exposes up to 
   const { handleRecommendRequest } = await import("../src/app/small-window-server.js");
   const { createReactDecisionProvider } = await import("../src/react/react-decision-provider.js");
   const catalog = createCatalog({
-    units: {
-      DA_18_TestCarry: { apiName: "DA_18_TestCarry", displayName: "绯红树怪", cost: 4 }
-    },
-    items: Object.fromEntries(
-      Array.from({ length: 24 }, (_, idx) => [
-        `TFT_Item_Test${idx + 1}`,
-        { apiName: `TFT_Item_Test${idx + 1}`, displayName: `测试装备${idx + 1}`, category: "ordinary_completed" }
-      ])
-    )
+    units: [{ apiName: "DA_18_TestCarry", zhName: "绯红树怪", cost: 4 }],
+    items: Array.from({ length: 24 }, (_, idx) => ({
+      apiName: `TFT_Item_Test${idx + 1}`,
+      zhName: `测试装备${idx + 1}`,
+      category: "ordinary_completed"
+    }))
   });
   const rankedBuilds = Array.from({ length: 25 }, (_, idx) => ({
     items: [
@@ -798,7 +795,9 @@ test("unit build recommendation keeps core top-3 cards intact and exposes up to 
 
   const runtime = createSmallWindowRuntime({
     catalog,
-    recommendForInput: async () => ({
+    cacheStore: new MemoryCacheStore(),
+    fetchItems: false,
+    recommendForInputImpl: async () => ({
       ok: true,
       type: "unit_build_rankings",
       text: "ok",
@@ -827,7 +826,7 @@ test("unit build recommendation keeps core top-3 cards intact and exposes up to 
     locale: "zh-CN"
   }, runtime);
 
-  assert.equal(response.status, 200);
+  assert.equal(response.statusCode, 200);
   assert.equal(response.payload.cards.length, 3);
   assert.equal(response.payload.extraBuilds.length, 17);
   assert.equal(response.payload.extraBuilds[0].rank, 4);
@@ -839,7 +838,7 @@ test("unit build recommendation keeps core top-3 cards intact and exposes up to 
   let capturedBody = null;
   const provider = createReactDecisionProvider({
     apiKey: "test-key",
-    baseUrl: "https://example.invalid/v1",
+    endpoint: "https://example.invalid/v1/chat/completions",
     model: "test-model",
     fetchImpl: async (_url, init) => {
       capturedBody = JSON.parse(init.body);
@@ -852,11 +851,11 @@ test("unit build recommendation keeps core top-3 cards intact and exposes up to 
               message: {
                 content: JSON.stringify({
                   schemaVersion: "react-action.v1",
-                  thought: "done",
-                  action: "finish",
+                  type: "finish",
                   answer: "已完成推荐。",
-                  evidenceIds: ["ev-1"],
-                  missingEvidence: []
+                  evidenceIds: [],
+                  reasonCode: "direct_answer",
+                  narrative: null
                 })
               }
             }]
@@ -865,7 +864,7 @@ test("unit build recommendation keeps core top-3 cards intact and exposes up to 
       };
     }
   });
-  await provider.decide({
+  await provider({
     toolCatalog: [],
     state: {
       question: "绯红树怪出装",
