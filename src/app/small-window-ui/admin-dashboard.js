@@ -28,7 +28,8 @@ const STAGE_LABELS = {
   conclusion: "结论增强生成",
   structured_parser: "结构化意图解析",
   turn_delta: "多轮状态增量",
-  planner: "执行规划"
+  planner: "执行规划",
+  entity_slang: "别称实体解析"
 };
 
 const state = {
@@ -492,13 +493,27 @@ function renderRuntimeHealth(dashboard) {
       status: "ok"
     },
     {
+      title: "今日 AI 额度",
+      metric: !rt.access?.enabled
+        ? "未启用限流"
+        : rt.access.mode === "tokens"
+          ? `${fmtCompactTokens(rt.access.used ?? 0)} / ${fmtCompactTokens(rt.access.limit ?? rt.access.globalDailyLimit ?? 0)}`
+          : `${fmtInt(rt.access.used ?? 0)} / ${fmtInt(rt.access.limit ?? rt.access.globalDailyLimit ?? 0)} 次`,
+      sub: !rt.access?.enabled
+        ? "本地 / 非公网限流模式"
+        : rt.access.mode === "tokens"
+          ? `已用 ${rt.access.percentUsed ?? 0}%（${fmtCny(rt.access.estimatedUsedCny)} / ${fmtCny(rt.access.estimatedDailyBudgetCny)}）· 单人 ${fmtCompactTokens(rt.access.visitorDailyLimit)}/日`
+          : `单人 ${fmtInt(rt.access.visitorDailyLimit)} 次/日 · IP ${fmtInt(rt.access.ipDailyLimit ?? 0)} 次/日`,
+      status: !rt.access?.enabled
+        ? "ok"
+        : (rt.access.percentUsed ?? 0) >= 90 ? "bad" : (rt.access.percentUsed ?? 0) >= 75 ? "warn" : "ok"
+    },
+    {
       title: "Event Loop P99",
       metric: conc.eventLoopLagP99Ms !== null && conc.eventLoopLagP99Ms !== undefined
         ? `${conc.eventLoopLagP99Ms} ms`
         : "--",
-      sub: rt.access?.enabled
-        ? `公网限额：全局 ${fmtInt(rt.access.globalDailyLimit)}/日 · 单人 ${fmtInt(rt.access.visitorDailyLimit)}/日`
-        : "本地/非限流模式",
+      sub: `进程角色 ${rt.processRole ?? "all"} · 缓存 ${rt.cache?.kind ?? "--"}`,
       status: (conc.eventLoopLagP99Ms ?? 0) > 100 ? "bad" : (conc.eventLoopLagP99Ms ?? 0) > 40 ? "warn" : "ok"
     }
   ];

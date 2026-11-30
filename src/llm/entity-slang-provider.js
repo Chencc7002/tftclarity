@@ -19,6 +19,7 @@ export function createEntitySlangProvider(options = {}) {
   if (!options.endpoint || !options.model) return null;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const provider = async (request, { signal } = {}) => {
+    const startedAt = Date.now();
     const response = await fetchImpl(options.endpoint, {
       method: "POST", signal,
       headers: { "content-type": "application/json", ...(options.apiKey ? { authorization: `Bearer ${options.apiKey}` } : {}) },
@@ -27,8 +28,23 @@ export function createEntitySlangProvider(options = {}) {
         ...(options.thinkingMode ? { thinking: { type: options.thinkingMode } } : {}),
         messages: [{ role: "system", content: CONTRACT }, { role: "user", content: JSON.stringify(request) }] })
     });
-    if (!response.ok) throw new Error(`Entity slang provider HTTP ${response.status}`);
+    if (!response.ok) {
+      options.onRequestLog?.({
+        stage: "entity_slang",
+        model: options.model,
+        status: "error",
+        durationMs: Date.now() - startedAt
+      });
+      throw new Error(`Entity slang provider HTTP ${response.status}`);
+    }
     const payload = await response.json();
+    options.onRequestLog?.({
+      stage: "entity_slang",
+      model: payload?.model ?? options.model,
+      status: "ok",
+      durationMs: Date.now() - startedAt,
+      usage: payload?.usage
+    });
     const content = payload?.choices?.[0]?.message?.content ?? payload?.output_text;
     if (typeof content !== "string" || content.length > 8000) throw new TypeError("Invalid slang provider content");
     return JSON.parse(content);

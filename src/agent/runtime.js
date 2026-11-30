@@ -135,6 +135,9 @@ export class AgentRuntime {
           data: { error: error.code }
         });
       }
+      if (Number.isInteger(caught?.statusCode) && !Number.isInteger(error.statusCode)) {
+        error.statusCode = caught.statusCode;
+      }
       error.run = run.snapshot();
       error.publicRun = run.publicSnapshot();
       throw error;

@@ -1152,6 +1152,39 @@ function renderRuntimeStatus(runtime = {}) {
   }
 }
 
+const QUOTA_RING_RADIUS = 7.2;
+const QUOTA_RING_CIRCUMFERENCE = 2 * Math.PI * QUOTA_RING_RADIUS;
+
+function buildQuotaRingSvg(percent) {
+  const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
+  const svgNs = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNs, "svg");
+  svg.setAttribute("class", "ai-quota-ring");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("aria-hidden", "true");
+
+  const track = document.createElementNS(svgNs, "circle");
+  track.setAttribute("class", "ai-quota-ring-track");
+  track.setAttribute("cx", "10");
+  track.setAttribute("cy", "10");
+  track.setAttribute("r", String(QUOTA_RING_RADIUS));
+  svg.append(track);
+
+  if (clamped > 0) {
+    const progress = document.createElementNS(svgNs, "circle");
+    progress.setAttribute("class", "ai-quota-ring-progress");
+    progress.setAttribute("cx", "10");
+    progress.setAttribute("cy", "10");
+    progress.setAttribute("r", String(QUOTA_RING_RADIUS));
+    progress.setAttribute("transform", "rotate(-90 10 10)");
+    progress.setAttribute("stroke-dasharray", QUOTA_RING_CIRCUMFERENCE.toFixed(2));
+    progress.setAttribute("stroke-dashoffset", ((1 - clamped / 100) * QUOTA_RING_CIRCUMFERENCE).toFixed(2));
+    svg.append(progress);
+  }
+
+  return svg;
+}
+
 function renderAccessStatus(access = {}) {
   state.access = access;
   const quota = access.quota ?? {};
@@ -1160,13 +1193,43 @@ function renderAccessStatus(access = {}) {
     for (const el of quotaTargets) el.classList.add("hidden");
     return;
   }
+  const isTokenMode = quota.unit === "tokens" || quota.mode === "tokens";
   const isEmpty = quota.remaining === 0;
+  if (isTokenMode) {
+    const rawPercent = quota.percentRemaining ?? (
+      Number(quota.limit) > 0 ? Math.round((Number(quota.remaining ?? 0) / Number(quota.limit)) * 100) : 0
+    );
+    const percent = isEmpty ? 0 : Math.max(1, Math.min(100, Math.round(Number(rawPercent) || 0)));
+    const level = isEmpty ? "empty" : percent <= 15 ? "critical" : percent <= 30 ? "low" : "ok";
+    const label = t("aiQuotaTokensPercentLeft", { percent });
+    const tooltip = t("aiQuotaTokensTooltip", {
+      remaining: formatNumber(quota.remaining ?? 0),
+      limit: formatNumber(quota.limit ?? 0),
+      percent
+    });
+    for (const el of quotaTargets) {
+      el.classList.remove("hidden");
+      el.dataset.empty = isEmpty ? "true" : "false";
+      el.dataset.mode = "tokens";
+      el.dataset.level = level;
+      el.title = tooltip;
+      const textSpan = document.createElement("span");
+      textSpan.className = "ai-quota-label";
+      textSpan.textContent = label;
+      el.replaceChildren(textSpan, buildQuotaRingSvg(percent));
+    }
+    return;
+  }
+
   const label = isEmpty
     ? t("aiQuotaEmpty")
     : t("aiQuotaRemaining", { remaining: quota.remaining, limit: quota.limit });
   for (const el of quotaTargets) {
     el.classList.remove("hidden");
     el.dataset.empty = isEmpty ? "true" : "false";
+    el.dataset.mode = "requests";
+    delete el.dataset.level;
+    el.removeAttribute("title");
     el.textContent = label;
   }
 }

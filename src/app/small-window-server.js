@@ -1,8 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer } from "node:http";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import {
   aggregateAdminDashboardMetrics,
-  estimateLlmUsageCostUsd
+  calculateEquivalentTokens,
+  estimateLlmUsageCostUsd,
+  normalizeLlmUsageTokens
 } from "../core/admin-dashboard-metrics.js";
 import { BoundedSemaphore, SingleflightCache } from "../core/concurrency.js";
 import { buildUnderstandingSummary } from "./small-window-ui/understanding-panel.js";
@@ -138,7 +141,8 @@ import {
 } from "../routing/fast-path-policy.js";
 import {
   anonymousScopeKey,
-  createAnonymousAccessService
+  createAnonymousAccessService,
+  createQuotaExceededError
 } from "../access/anonymous-access.js";
 import {
   CompsContextClient,
@@ -3841,6 +3845,9 @@ export function createSmallWindowRuntime(options = {}) {
       maxRetriesPerTool: 1,
       maxConsecutiveNoProgress: 3,
       ...(options.reactChatBudget ?? {})
+    },
+    recordLlmUsageEvent(stage, entry) {
+      return recordLlmUsageForRuntime(this, stage, entry);
     }
   };
 }
@@ -4769,32 +4776,66 @@ export function createSmallWindowCacheStore(options = {}) {
   });
 }
 
-function extractLlmUsageTokens(usage = {}) {
-  if (!usage || typeof usage !== "object") {
-    return { cachedInputTokens: 0, uncachedInputTokens: 0, outputTokens: 0 };
+const llmQuotaRequestContext = new AsyncLocalStorage();
+
+function createLlmQuotaTracker(accessService, visitor) {
+  if (
+    !accessService?.config?.enabled
+    || accessService.config?.quotaMode !== "tokens"
+    || !visitor
+    || typeof accessService.recordLlmTokenUsage !== "function"
+  ) {
+    return null;
   }
-  const toNonNeg = (value) => {
-    const num = Number(value);
-    return Number.isFinite(num) && num > 0 ? Math.round(num) : 0;
+  return {
+    accessService,
+    visitor,
+    equivalentTokens: 0,
+    llmCalls: 0,
+    pending: [],
+    charge(equivalentTokens) {
+      const amount = Math.max(0, Math.round(Number(equivalentTokens) || 0));
+      if (amount <= 0) return;
+      this.equivalentTokens += amount;
+      const settlement = Promise.resolve()
+        .then(() => this.accessService.recordLlmTokenUsage(this.visitor, amount))
+        .catch(() => {});
+      this.pending.push(settlement);
+    },
+    async flush() {
+      if (!this.pending.length) return;
+      const batch = this.pending.splice(0, this.pending.length);
+      await Promise.allSettled(batch);
+    }
   };
-  const explicitCached = usage.cachedInputTokens ?? usage.cached_input_tokens ?? usage.prompt_cache_hit_tokens ?? usage.prompt_tokens_details?.cached_tokens;
-  const explicitUncached = usage.uncachedInputTokens ?? usage.uncached_input_tokens ?? usage.prompt_cache_miss_tokens;
-  const totalPrompt = toNonNeg(usage.prompt_tokens ?? usage.input_tokens ?? usage.inputTokens);
-  const cachedInputTokens = toNonNeg(explicitCached);
-  const uncachedInputTokens = explicitUncached !== undefined && explicitUncached !== null
-    ? toNonNeg(explicitUncached)
-    : Math.max(0, totalPrompt - cachedInputTokens);
-  const outputTokens = toNonNeg(usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens);
-  return { cachedInputTokens, uncachedInputTokens, outputTokens };
+}
+
+function runWithLlmQuotaTracker(context, fn) {
+  const tracker = createLlmQuotaTracker(context?.accessService, context?.visitor);
+  if (!tracker) return fn(null);
+  return llmQuotaRequestContext.run(tracker, () => fn(tracker));
+}
+
+function extractLlmUsageTokens(usage = {}) {
+  return normalizeLlmUsageTokens(usage);
 }
 
 function recordLlmUsageForRuntime(runtime, defaultStage, entry = {}) {
-  if (!runtime?.cacheStore?.addLlmUsageEvent || !entry || typeof entry !== "object") return;
+  if (!entry || typeof entry !== "object") return;
   const model = String(entry.model ?? "unknown").trim() || "unknown";
   const stage = String(entry.stage ?? entry.requestKind ?? defaultStage ?? "unknown").trim() || "unknown";
   const status = String(entry.status ?? (entry.error ? "error" : "ok")).trim() || "ok";
   const tokens = extractLlmUsageTokens(entry.usage);
   const totalTokens = tokens.cachedInputTokens + tokens.uncachedInputTokens + tokens.outputTokens;
+  const equivalentTokens = calculateEquivalentTokens(model, tokens);
+
+  const quotaTracker = llmQuotaRequestContext.getStore();
+  if (quotaTracker) {
+    quotaTracker.llmCalls += 1;
+    if (equivalentTokens > 0) quotaTracker.charge(equivalentTokens);
+  }
+
+  if (!runtime?.cacheStore?.addLlmUsageEvent) return;
   const estimatedCostUsd = estimateLlmUsageCostUsd(model, tokens);
   const durationMs = Number.isFinite(Number(entry.durationMs)) ? Math.round(Number(entry.durationMs)) : null;
   const attempts = Number.isInteger(Number(entry.attempts)) && Number(entry.attempts) > 0 ? Number(entry.attempts) : 1;
@@ -4936,7 +4977,11 @@ export async function createSmallWindowRuntimeAsync(options = {}, env = process.
       ? createEntitySlangProvider({
         ...lightweightLlmConfig,
         thinkingMode: lightweightLlmConfig.thinkingMode ?? "disabled",
-        fetchImpl: options.entitySlangFetch ?? options.structuredParserFetch ?? options.llmFetch
+        fetchImpl: options.entitySlangFetch ?? options.structuredParserFetch ?? options.llmFetch,
+        onRequestLog: wrapLlmRequestLog(
+          "entity_slang",
+          options.entitySlangRequestLog ?? options.llmRequestLog
+        )
       })
       : null
   );
@@ -5548,7 +5593,22 @@ function quotaWrappedCallable(callable, accessService, visitor, reserveForReques
   if (!callable || !accessService?.config?.enabled) return callable;
   const wrapped = async (...args) => {
     await (reserveForRequest ?? (() => accessService.reserveLlmUse(visitor)))();
-    return callable(...args);
+    const tracker = llmQuotaRequestContext.getStore();
+    const maxRequestTokens = Number(accessService.config?.maxRequestTokens ?? 0);
+    if (tracker && maxRequestTokens > 0 && tracker.equivalentTokens >= maxRequestTokens) {
+      throw createQuotaExceededError("单次对话 AI 额度已达上限，请简化问题或发起新对话");
+    }
+    const callsBefore = tracker?.llmCalls ?? 0;
+    const result = await callable(...args);
+    if (tracker && tracker.llmCalls === callsBefore) {
+      const model = result?.model ?? callable.model ?? "doubao-seed-2-0-mini";
+      const usageTokens = result?.usage ? calculateEquivalentTokens(model, result.usage) : 0;
+      const fallbackTokens = Number(accessService.config?.fallbackRequestTokens ?? 0);
+      const charged = usageTokens > 0 ? usageTokens : fallbackTokens;
+      tracker.llmCalls += 1;
+      if (charged > 0) tracker.charge(charged);
+    }
+    return result;
   };
   Object.assign(wrapped, callable);
   return wrapped;
@@ -7448,7 +7508,20 @@ export async function handleRecommendRequest(body, runtime, context = {}) {
     return execution.value;
   };
   try {
-    const response = await execute();
+    const response = await runWithLlmQuotaTracker(context, async (tracker) => {
+      const result = await execute();
+      if (tracker) {
+        await tracker.flush();
+        if (result?.payload && typeof result.payload === "object" && context.accessService && context.visitor) {
+          try {
+            result.payload.access = await context.accessService.publicStatus(context.visitor);
+          } catch {
+            // Quota status refresh is observational and must not fail the response.
+          }
+        }
+      }
+      return result;
+    });
     if (
       bridgeLifecycle.reservation
       && response?.payload?.conversationBridge?.status !== "saved"
@@ -9069,6 +9142,10 @@ export function createAgentSkillControlLogObserver(write = console.info) {
 }
 
 export async function handleReactChatRequest(body, runtime, context = {}) {
+  return runWithLlmQuotaTracker(context, () => handleReactChatRequestInternal(body, runtime, context));
+}
+
+async function handleReactChatRequestInternal(body, runtime, context = {}) {
   const normalizedRequest = normalizeReactChatRequest(body);
   const ambiguousReference = ambiguousUnitPlayClarification(normalizedRequest, runtime);
   const playGuidance = broadUnitPlayGuidance(normalizedRequest, runtime);
@@ -9362,6 +9439,7 @@ export async function handleReactChatRequest(body, runtime, context = {}) {
   const publicAccessStatus = async () => {
     if (!context.accessService || !context.visitor) return null;
     try {
+      await llmQuotaRequestContext.getStore()?.flush?.();
       return await context.accessService.publicStatus(context.visitor);
     } catch {
       return null;
@@ -9611,7 +9689,11 @@ export async function handleReactChatRequest(body, runtime, context = {}) {
     return {
       statusCode: Number.isInteger(error?.statusCode)
         ? error.statusCode
-        : ["run_cancelled", "run_timed_out"].includes(error?.code) ? 408 : 500,
+        : Number.isInteger(error?.cause?.statusCode)
+          ? error.cause.statusCode
+          : error?.code === "llm_quota_exceeded"
+            ? 429
+            : ["run_cancelled", "run_timed_out"].includes(error?.code) ? 408 : 500,
       payload: {
         ok: false,
         type: "react_chat_error",
@@ -11125,6 +11207,9 @@ export async function handleAdminDashboardRequest(runtime, options = {}) {
   });
   const status = getSmallWindowRuntimeStatus(runtime);
   const accessConfig = runtime.accessService?.config ?? null;
+  const accessStatus = runtime.accessService?.globalQuotaStatus
+    ? await runtime.accessService.globalQuotaStatus().catch(() => null)
+    : null;
 
   return {
     ok: true,
@@ -11137,11 +11222,13 @@ export async function handleAdminDashboardRequest(runtime, options = {}) {
         seasonPatch: status.seasonPatch,
         concurrency: status.concurrency,
         modelTiering: status.modelTiering,
-        access: accessConfig ? {
+        access: accessStatus ?? (accessConfig ? {
           enabled: Boolean(accessConfig.enabled),
+          mode: accessConfig.quotaMode ?? "requests",
+          unit: accessConfig.quotaMode === "tokens" ? "tokens" : "requests",
           globalDailyLimit: accessConfig.globalDailyLimit ?? null,
           visitorDailyLimit: accessConfig.visitorDailyLimit ?? null
-        } : null
+        } : null)
       },
       seasons: runtime.seasonContextService?.listPublic?.() ?? []
     }

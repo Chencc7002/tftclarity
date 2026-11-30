@@ -352,14 +352,20 @@
     <dialog id="tool-library" class="tool-library" aria-labelledby="tool-library-title" aria-describedby="tool-library-privacy">
       <header class="tool-library-header">
         <div><h2 id="tool-library-title">全部工具</h2><p data-tool-count></p></div>
-        <button type="button" data-close-tools data-i18n-aria="toolClose" aria-label="关闭工具面板">×</button>
+        <button type="button" class="tool-library-close" data-close-tools data-i18n-aria="toolClose" aria-label="关闭工具面板"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </header>
       <div class="tool-library-controls">
-        <div class="tool-library-tabs" role="group" data-i18n-aria="toolNavigation" aria-label="快捷工具导航">
-          <button type="button" data-tool-view="all" aria-pressed="true" data-i18n="toolAll">全部工具</button>
-          <button type="button" data-tool-view="favorites" aria-pressed="false" data-i18n="toolFavorites">我的收藏</button>
+        <div class="tool-library-toolbar">
+          <div class="tool-library-tabs" role="group" data-i18n-aria="toolNavigation" aria-label="快捷工具导航">
+            <button type="button" data-tool-view="all" aria-pressed="true" data-i18n="toolAll">全部工具</button>
+            <button type="button" data-tool-view="favorites" aria-pressed="false"><span data-i18n="toolFavorites">我的收藏</span><span data-favorites-count>0</span></button>
+          </div>
+          <label class="tool-library-search">
+            <span class="sr-only" data-i18n="toolSearch">搜索工具</span>
+            <svg class="tool-library-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+            <input type="search" maxlength="100" data-i18n-placeholder="toolSearchPlaceholder" placeholder="搜索阵容、装备、英雄…" autocomplete="off">
+          </label>
         </div>
-        <label class="tool-library-search"><span data-i18n="toolSearch">搜索工具</span><input type="search" maxlength="100" data-i18n-placeholder="toolSearchPlaceholder" placeholder="搜索阵容、装备、英雄…" autocomplete="off"></label>
         <div class="tool-library-filters" data-tool-filters role="group" data-i18n-aria="toolCategories" aria-label="工具分类"></div>
       </div>
       <div class="tool-library-list" data-tool-list></div>

@@ -1,8 +1,15 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { estimateEquivalentTokenCostCny } from "../core/admin-dashboard-metrics.js";
 
 const COOKIE_NAME = "tft_visitor";
 const VISITOR_ID_PATTERN = /^[A-Za-z0-9_-]{32,64}$/u;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_VISITOR_DAILY_TOKEN_LIMIT = 300_000;
+const DEFAULT_IP_DAILY_TOKEN_LIMIT = 600_000;
+const DEFAULT_GLOBAL_DAILY_TOKEN_LIMIT = 5_000_000;
+const DEFAULT_MAX_REQUEST_TOKENS = 80_000;
+const DEFAULT_FALLBACK_REQUEST_TOKENS = 10_000;
+const TOKEN_DISPLAY_SCALE = 1_000;
 
 const SQLITE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS anonymous_daily_usage (
@@ -24,8 +31,28 @@ function booleanValue(value, fallback = false) {
 }
 
 function nonNegativeInteger(value, fallback) {
+  if (value === undefined || value === null || value === "") return fallback;
   const number = Number(value);
   return Number.isInteger(number) && number >= 0 ? number : fallback;
+}
+
+function hasExplicitValue(value) {
+  return value !== undefined && value !== null && String(value).trim() !== "";
+}
+
+function resolveQuotaMode(options = {}, env = process.env) {
+  const explicit = String(options.quotaMode ?? env.TFT_AGENT_LLM_QUOTA_MODE ?? "").trim().toLowerCase();
+  if (explicit === "tokens" || explicit === "token") return "tokens";
+  if (explicit === "requests" || explicit === "request" || explicit === "count") return "requests";
+  const hasTokenConfig = [
+    options.visitorDailyTokenLimit,
+    options.ipDailyTokenLimit,
+    options.globalDailyTokenLimit,
+    env.TFT_AGENT_VISITOR_DAILY_TOKEN_LIMIT,
+    env.TFT_AGENT_IP_DAILY_TOKEN_LIMIT,
+    env.TFT_AGENT_GLOBAL_DAILY_TOKEN_LIMIT
+  ].some(hasExplicitValue);
+  return hasTokenConfig ? "tokens" : "requests";
 }
 
 export function resolveAnonymousAccessConfig(options = {}, env = process.env) {
@@ -37,9 +64,11 @@ export function resolveAnonymousAccessConfig(options = {}, env = process.env) {
   if (enabled && secret.length < 32) {
     throw new Error("TFT_AGENT_PUBLIC_MODE requires TFT_AGENT_VISITOR_SECRET with at least 32 characters");
   }
+  const quotaMode = resolveQuotaMode(options, env);
   return {
     enabled,
     secret,
+    quotaMode,
     secureCookies: booleanValue(
       options.secureCookies ?? env.TFT_AGENT_SECURE_COOKIES,
       env.NODE_ENV === "production"
@@ -56,6 +85,26 @@ export function resolveAnonymousAccessConfig(options = {}, env = process.env) {
     globalDailyLimit: nonNegativeInteger(
       options.globalDailyLimit ?? env.TFT_AGENT_GLOBAL_DAILY_LLM_LIMIT,
       500
+    ),
+    visitorDailyTokenLimit: nonNegativeInteger(
+      options.visitorDailyTokenLimit ?? env.TFT_AGENT_VISITOR_DAILY_TOKEN_LIMIT,
+      DEFAULT_VISITOR_DAILY_TOKEN_LIMIT
+    ),
+    ipDailyTokenLimit: nonNegativeInteger(
+      options.ipDailyTokenLimit ?? env.TFT_AGENT_IP_DAILY_TOKEN_LIMIT,
+      DEFAULT_IP_DAILY_TOKEN_LIMIT
+    ),
+    globalDailyTokenLimit: nonNegativeInteger(
+      options.globalDailyTokenLimit ?? env.TFT_AGENT_GLOBAL_DAILY_TOKEN_LIMIT,
+      DEFAULT_GLOBAL_DAILY_TOKEN_LIMIT
+    ),
+    maxRequestTokens: nonNegativeInteger(
+      options.maxRequestTokens ?? env.TFT_AGENT_MAX_REQUEST_TOKENS,
+      DEFAULT_MAX_REQUEST_TOKENS
+    ),
+    fallbackRequestTokens: nonNegativeInteger(
+      options.fallbackRequestTokens ?? env.TFT_AGENT_FALLBACK_REQUEST_TOKENS,
+      DEFAULT_FALLBACK_REQUEST_TOKENS
     ),
     requestsPerMinute: nonNegativeInteger(
       options.requestsPerMinute ?? env.TFT_AGENT_REQUESTS_PER_MINUTE,
@@ -116,12 +165,16 @@ function clientIp(req, trustProxy) {
   return req.socket?.remoteAddress ?? "unknown";
 }
 
-function quotaError() {
-  return Object.assign(new Error("今日 AI 增强额度已用完，基础查询仍可继续使用"), {
+export function createQuotaExceededError(message = "今日 AI 增强额度已用完，基础查询仍可继续使用") {
+  return Object.assign(new Error(message), {
     code: "llm_quota_exceeded",
     recoverable: true,
     statusCode: 429
   });
+}
+
+function quotaError() {
+  return createQuotaExceededError();
 }
 
 function changes(result) {
@@ -256,28 +309,163 @@ export class AnonymousAccessService {
       : this.memoryCount(type, subjectHash, date);
   }
 
-  quota(visitor) {
-    if (!this.config.enabled) {
-      return { enabled: false, limit: null, used: 0, remaining: null, resetsAt: resetAt(this.now()) };
+  isTokenQuotaMode() {
+    return this.config.quotaMode === "tokens";
+  }
+
+  quotaSubjectType(role) {
+    return this.isTokenQuotaMode() ? `${role}_tokens` : role;
+  }
+
+  quotaSubjects(visitor, date) {
+    if (this.isTokenQuotaMode()) {
+      return [
+        { type: "visitor_tokens", hash: visitor.visitorHash, date, limit: this.config.visitorDailyTokenLimit },
+        { type: "ip_tokens", hash: visitor.ipHash, date, limit: this.config.ipDailyTokenLimit },
+        { type: "global_tokens", hash: "all", date, limit: this.config.globalDailyTokenLimit }
+      ];
     }
-    const date = dateKey(this.now());
-    if (this.rateLimitStore?.getQuotaCount) {
-      return this.rateLimitStore.getQuotaCount("visitor", visitor.visitorHash, date).then((used) => ({
+    return [
+      { type: "visitor", hash: visitor.visitorHash, date, limit: this.config.visitorDailyLimit },
+      { type: "ip", hash: visitor.ipHash, date, limit: this.config.ipDailyLimit },
+      { type: "global", hash: "all", date, limit: this.config.globalDailyLimit }
+    ];
+  }
+
+  buildQuotaSnapshot(used, nowMs) {
+    const safeUsed = Math.max(0, Math.round(Number(used) || 0));
+    if (this.isTokenQuotaMode()) {
+      const limit = this.config.visitorDailyTokenLimit;
+      const remaining = Math.max(0, limit - safeUsed);
+      const percentRemaining = limit > 0
+        ? Math.max(0, Math.min(100, Math.round((remaining / limit) * 100)))
+        : 0;
+      const displayLimit = limit > 0 ? Math.max(1, Math.round(limit / TOKEN_DISPLAY_SCALE)) : 0;
+      const displayRemaining = remaining <= 0
+        ? 0
+        : Math.min(displayLimit, Math.max(1, Math.round(remaining / TOKEN_DISPLAY_SCALE)));
+      return {
         enabled: true,
-        limit: this.config.visitorDailyLimit,
-        used,
-        remaining: Math.max(0, this.config.visitorDailyLimit - used),
-        resetsAt: resetAt(this.now())
-      }));
+        mode: "tokens",
+        unit: "tokens",
+        limit,
+        used: safeUsed,
+        remaining,
+        percentRemaining,
+        displayScale: TOKEN_DISPLAY_SCALE,
+        displayLimit,
+        displayRemaining,
+        resetsAt: resetAt(nowMs)
+      };
     }
-    const used = this.count("visitor", visitor.visitorHash, date);
+    const limit = this.config.visitorDailyLimit;
     return {
       enabled: true,
-      limit: this.config.visitorDailyLimit,
-      used,
-      remaining: Math.max(0, this.config.visitorDailyLimit - used),
-      resetsAt: resetAt(this.now())
+      mode: "requests",
+      unit: "requests",
+      limit,
+      used: safeUsed,
+      remaining: Math.max(0, limit - safeUsed),
+      resetsAt: resetAt(nowMs)
     };
+  }
+
+  quota(visitor) {
+    const nowMs = this.now();
+    if (!this.config.enabled) {
+      return {
+        enabled: false,
+        mode: this.config.quotaMode,
+        unit: this.isTokenQuotaMode() ? "tokens" : "requests",
+        limit: null,
+        used: 0,
+        remaining: null,
+        resetsAt: resetAt(nowMs)
+      };
+    }
+    const date = dateKey(nowMs);
+    const subjectType = this.quotaSubjectType("visitor");
+    if (this.rateLimitStore?.getQuotaCount) {
+      return this.rateLimitStore.getQuotaCount(subjectType, visitor.visitorHash, date)
+        .then((used) => this.buildQuotaSnapshot(used, nowMs));
+    }
+    const used = this.count(subjectType, visitor.visitorHash, date);
+    return this.buildQuotaSnapshot(used, nowMs);
+  }
+
+  async globalQuotaStatus() {
+    const nowMs = this.now();
+    const date = dateKey(nowMs);
+    const isTokens = this.isTokenQuotaMode();
+    const limit = isTokens ? this.config.globalDailyTokenLimit : this.config.globalDailyLimit;
+    const visitorLimit = isTokens ? this.config.visitorDailyTokenLimit : this.config.visitorDailyLimit;
+    const ipLimit = isTokens ? this.config.ipDailyTokenLimit : this.config.ipDailyLimit;
+    const subjectType = this.quotaSubjectType("global");
+    let used = 0;
+    if (this.config.enabled) {
+      used = this.rateLimitStore?.getQuotaCount
+        ? Number(await this.rateLimitStore.getQuotaCount(subjectType, "all", date) ?? 0)
+        : this.count(subjectType, "all", date);
+    }
+    const remaining = Math.max(0, limit - used);
+    const percentUsed = limit > 0 ? Math.min(100, Number(((used / limit) * 100).toFixed(1))) : 0;
+    return {
+      enabled: Boolean(this.config.enabled),
+      mode: this.config.quotaMode,
+      unit: isTokens ? "tokens" : "requests",
+      limit,
+      used,
+      remaining,
+      percentUsed,
+      visitorDailyLimit: visitorLimit,
+      ipDailyLimit: ipLimit,
+      globalDailyLimit: limit,
+      maxRequestTokens: isTokens ? this.config.maxRequestTokens : null,
+      estimatedDailyBudgetCny: isTokens ? estimateEquivalentTokenCostCny(limit) : null,
+      estimatedUsedCny: isTokens ? estimateEquivalentTokenCostCny(used) : null,
+      resetsAt: resetAt(nowMs)
+    };
+  }
+
+  checkTokenQuotaMemoryOrSqlite(visitor) {
+    const date = dateKey(this.now());
+    const subjects = this.quotaSubjects(visitor, date);
+    if (subjects.some(({ type, hash, limit }) => limit === 0 || this.count(type, hash, date) >= limit)) {
+      throw quotaError();
+    }
+  }
+
+  consumeTokensMemory(visitor, amount) {
+    const date = dateKey(this.now());
+    for (const { type, hash } of this.quotaSubjects(visitor, date)) {
+      const key = `${type}:${hash}:${date}`;
+      this.usage.set(key, this.memoryCount(type, hash, date) + amount);
+    }
+  }
+
+  consumeTokensSqlite(visitor, amount) {
+    const nowMs = this.now();
+    const date = dateKey(nowMs);
+    const updatedAt = new Date(nowMs).toISOString();
+    const subjects = this.quotaSubjects(visitor, date);
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const statement = this.database.prepare(`
+        INSERT INTO anonymous_daily_usage (
+          subject_type, subject_hash, usage_date, usage_count, updated_at
+        ) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(subject_type, subject_hash, usage_date) DO UPDATE SET
+          usage_count = usage_count + excluded.usage_count,
+          updated_at = excluded.updated_at
+      `);
+      for (const { type, hash } of subjects) {
+        statement.run(type, hash, date, amount, updatedAt);
+      }
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   reserveMemory(visitor) {
@@ -328,6 +516,31 @@ export class AnonymousAccessService {
 
   reserveLlmUse(visitor) {
     if (!this.config.enabled) return this.quota(visitor);
+    if (this.isTokenQuotaMode()) {
+      const nowMs = this.now();
+      const date = dateKey(nowMs);
+      const subjects = this.quotaSubjects(visitor, date);
+      if (this.rateLimitStore?.checkQuota) {
+        return this.rateLimitStore.checkQuota(subjects).then((allowed) => {
+          if (!allowed) throw quotaError();
+          return this.quota(visitor);
+        });
+      }
+      if (this.rateLimitStore?.getQuotaCount) {
+        return Promise.all(
+          subjects.map(async ({ type, hash, limit }) => {
+            if (limit === 0) return false;
+            const current = Number(await this.rateLimitStore.getQuotaCount(type, hash, date) ?? 0);
+            return current < limit;
+          })
+        ).then((checks) => {
+          if (checks.some((allowed) => !allowed)) throw quotaError();
+          return this.quota(visitor);
+        });
+      }
+      this.checkTokenQuotaMemoryOrSqlite(visitor);
+      return this.quota(visitor);
+    }
     if (this.rateLimitStore?.reserveQuota) {
       const nowMs = this.now();
       const date = dateKey(nowMs);
@@ -343,6 +556,26 @@ export class AnonymousAccessService {
     }
     if (this.database) this.reserveSqlite(visitor);
     else this.reserveMemory(visitor);
+    return this.quota(visitor);
+  }
+
+  recordLlmTokenUsage(visitor, equivalentTokens) {
+    if (!visitor) return null;
+    if (!this.config.enabled || !this.isTokenQuotaMode()) {
+      return this.quota(visitor);
+    }
+    const amount = Math.max(0, Math.round(Number(equivalentTokens) || 0));
+    if (amount <= 0) return this.quota(visitor);
+    const nowMs = this.now();
+    const date = dateKey(nowMs);
+    const subjects = this.quotaSubjects(visitor, date);
+    if (this.rateLimitStore?.consumeQuota) {
+      const ttlMs = Math.max(1, Date.parse(resetAt(nowMs)) - nowMs);
+      return this.rateLimitStore.consumeQuota(subjects, amount, ttlMs)
+        .then((visitorUsed) => this.buildQuotaSnapshot(visitorUsed, nowMs));
+    }
+    if (this.database) this.consumeTokensSqlite(visitor, amount);
+    else this.consumeTokensMemory(visitor, amount);
     return this.quota(visitor);
   }
 

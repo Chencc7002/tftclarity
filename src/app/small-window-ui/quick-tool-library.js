@@ -74,7 +74,7 @@ export function createQuickToolLibrary({ tasks, categories, t, escapeHtml: escap
 
   function favoriteButton(task, saved) {
     const label = t(saved ? "toolRemoveFavorite" : "toolAddFavorite", { name: t(task.titleKey) });
-    return `<button type="button" class="tool-favorite" data-favorite-tool="${escape(task.id)}" aria-pressed="${saved}" aria-label="${escape(label)}" title="${escape(label)}"><span aria-hidden="true">${saved ? "★" : "☆"}</span></button>`;
+    return `<button type="button" class="tool-favorite" data-favorite-tool="${escape(task.id)}" aria-pressed="${saved}" aria-label="${escape(label)}" title="${escape(label)}"><svg class="tool-favorite-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.1c.38 0 .73.22.9.56l2.36 4.78 5.28.77c.38.05.7.32.82.68.12.37.02.77-.26 1.04l-3.82 3.72.9 5.26c.07.38-.09.76-.4.99a1 1 0 0 1-1.06.08L12 18.5l-4.72 2.48a1 1 0 0 1-1.06-.08 1 1 0 0 1-.4-.99l.9-5.26-3.82-3.72a1 1 0 0 1-.26-1.04c.12-.36.44-.63.82-.68l5.28-.77 2.36-4.78c.17-.34.52-.56.9-.56Z"/></svg></button>`;
   }
 
   function card(task, { compact = false } = {}) {
@@ -92,7 +92,7 @@ export function createQuickToolLibrary({ tasks, categories, t, escapeHtml: escap
     if (reshuffle || !recommendedIds.length) recommendedIds = recommendQuickTools(tasks(), preferences.snapshot(), { previous: recommendedIds });
     const selected = recommendedIds.map(id => tasks().find(task => task.id === id)).filter(Boolean);
     return `<section class="quick-tasks tool-recommendations" aria-label="${escape(t("toolRecommendations"))}">
-      <div class="quick-tasks-heading"><strong>${escape(t("toolTryThese"))}</strong><div class="tool-recommendation-actions"><button type="button" class="tool-recommendations-shuffle" data-shuffle-tools><span aria-hidden="true">↻</span>${escape(t("toolShuffle"))}</button><button type="button" class="tool-recommendations-close" data-hide-recommendations aria-label="${escape(t("toolHideRecommendations"))}" title="${escape(t("toolHideRecommendations"))}"><span aria-hidden="true">×</span></button></div></div>
+      <div class="quick-tasks-heading"><strong>${escape(t("toolTryThese"))}</strong><div class="tool-recommendation-actions"><button type="button" class="tool-recommendations-shuffle" data-shuffle-tools><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg><span>${escape(t("toolShuffle"))}</span></button><button type="button" class="tool-recommendations-close" data-hide-recommendations aria-label="${escape(t("toolHideRecommendations"))}" title="${escape(t("toolHideRecommendations"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></div>
       <div class="quick-task-list">${selected.map(task => card(task, { compact: true })).join("")}</div>
     </section>`;
   }
@@ -108,7 +108,11 @@ export function createQuickToolLibrary({ tasks, categories, t, escapeHtml: escap
     const available = tasks().filter(task => view === "all" || snapshot.favorites.includes(task.id));
     filters.innerHTML = [{ id: "all", titleKey: "toolAllCategories" }, ...categories].map(entry => `<button type="button" data-tool-category="${escape(entry.id)}" aria-pressed="${category === entry.id}">${escape(t(entry.titleKey))}<span>${entry.id === "all" ? available.length : available.filter(task => task.category === entry.id).length}</span></button>`).join("");
     const matches = available.filter(task => (category === "all" || category === task.category) && (!needle || [task.titleKey, task.bodyKey, task.exampleKey].map(key => t(key)).join(" ").normalize("NFKC").toLocaleLowerCase().includes(needle)));
-    list.innerHTML = matches.length ? matches.map(task => card(task)).join("") : `<div class="tool-library-empty"><span aria-hidden="true">${view === "favorites" && !available.length ? "☆" : "⌕"}</span><strong>${escape(t(view === "favorites" && !available.length ? "toolFavoritesEmpty" : "toolSearchEmpty"))}</strong><p>${escape(t(view === "favorites" && !available.length ? "toolFavoritesEmptyHint" : "toolSearchEmptyHint"))}</p>${view === "favorites" && !available.length ? `<button type="button" class="subtle-button" data-tool-view="all">${escape(t("toolBrowseAll"))}</button>` : ""}</div>`;
+    const isFavoritesEmpty = view === "favorites" && !available.length;
+    const emptyIcon = isFavoritesEmpty
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.1c.38 0 .73.22.9.56l2.36 4.78 5.28.77c.38.05.7.32.82.68.12.37.02.77-.26 1.04l-3.82 3.72.9 5.26c.07.38-.09.76-.4.99a1 1 0 0 1-1.06.08L12 18.5l-4.72 2.48a1 1 0 0 1-1.06-.08 1 1 0 0 1-.4-.99l.9-5.26-3.82-3.72a1 1 0 0 1-.26-1.04c.12-.36.44-.63.82-.68l5.28-.77 2.36-4.78c.17-.34.52-.56.9-.56Z"/></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>';
+    list.innerHTML = matches.length ? matches.map(task => card(task)).join("") : `<div class="tool-library-empty"><span class="tool-library-empty-icon" aria-hidden="true">${emptyIcon}</span><strong>${escape(t(isFavoritesEmpty ? "toolFavoritesEmpty" : "toolSearchEmpty"))}</strong><p>${escape(t(isFavoritesEmpty ? "toolFavoritesEmptyHint" : "toolSearchEmptyHint"))}</p>${isFavoritesEmpty ? `<button type="button" class="subtle-button" data-tool-view="all">${escape(t("toolBrowseAll"))}</button>` : ""}</div>`;
     dialog.querySelector("[data-tool-count]").textContent = t("toolCount", { count: matches.length });
     dialog.querySelector("[data-tool-storage]").textContent = t(snapshot.persistent ? "toolStorageHint" : "toolStorageUnavailable");
   }
@@ -124,7 +128,6 @@ export function createQuickToolLibrary({ tasks, categories, t, escapeHtml: escap
       button.setAttribute("aria-pressed", String(saved));
       button.setAttribute("aria-label", label);
       button.title = label;
-      button.querySelector("span").textContent = saved ? "★" : "☆";
     });
     if (reminderId && snapshot.favorites.includes(reminderId)) {
       guidance?.cancel(`favorite:${reminderId}`);

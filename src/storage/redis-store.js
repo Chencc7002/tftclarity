@@ -284,6 +284,37 @@ export class RedisStore {
     return reserved;
   }
 
+  async checkQuota(subjects) {
+    const keys = subjects.map(({ type, hash, date }) => `${this.prefix}:quota:llm:${type}:${hash}:${date}`);
+    const limits = subjects.map(({ limit }) => String(limit));
+    const script = `
+      for i, key in ipairs(KEYS) do
+        local current = tonumber(redis.call('GET', key) or '0')
+        if tonumber(ARGV[i]) == 0 or current >= tonumber(ARGV[i]) then return 0 end
+      end
+      return 1
+    `;
+    return Number(await this.client.eval(script, { keys, arguments: limits })) === 1;
+  }
+
+  async consumeQuota(subjects, amount, ttlMs) {
+    const delta = Math.max(0, Math.round(Number(amount) || 0));
+    if (delta === 0) return 0;
+    const keys = subjects.map(({ type, hash, date }) => `${this.prefix}:quota:llm:${type}:${hash}:${date}`);
+    const script = `
+      local amount = tonumber(ARGV[1])
+      local ttlMs = tonumber(ARGV[2])
+      local firstValue = 0
+      for i, key in ipairs(KEYS) do
+        local value = redis.call('INCRBY', key, amount)
+        if i == 1 then firstValue = value end
+        if redis.call('PTTL', key) <= 0 then redis.call('PEXPIRE', key, ttlMs) end
+      end
+      return firstValue
+    `;
+    return Number(await this.client.eval(script, { keys, arguments: [String(delta), String(ttlMs)] }));
+  }
+
   async getQuotaCount(type, hash, date) {
     return Number(await this.client.get(`${this.prefix}:quota:llm:${type}:${hash}:${date}`) ?? 0);
   }

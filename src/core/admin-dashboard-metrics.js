@@ -19,6 +19,8 @@ export const ADMIN_MODEL_PRICING_PER_1M = Object.freeze({
 });
 
 export const USD_TO_CNY_RATE = 7.25;
+export const QUOTA_REFERENCE_MODEL = "doubao-seed-2-0-mini";
+export const QUOTA_BASE_INPUT_USD_PER_1M = ADMIN_MODEL_PRICING_PER_1M[QUOTA_REFERENCE_MODEL].input;
 
 export function pricingForModel(model) {
   const key = String(model ?? "").trim().toLowerCase();
@@ -33,18 +35,55 @@ export function pricingForModel(model) {
   return ADMIN_MODEL_PRICING_PER_1M["deepseek-flash"];
 }
 
+export function normalizeLlmUsageTokens(usage = {}) {
+  if (!usage || typeof usage !== "object") {
+    return { cachedInputTokens: 0, uncachedInputTokens: 0, outputTokens: 0 };
+  }
+  const toNonNeg = (value) => {
+    const num = Number(value);
+    return Number.isFinite(num) && num > 0 ? Math.round(num) : 0;
+  };
+  const explicitCached = usage.cachedInputTokens
+    ?? usage.cached_input_tokens
+    ?? usage.prompt_cache_hit_tokens
+    ?? usage.prompt_tokens_details?.cached_tokens
+    ?? usage.input_tokens_details?.cached_tokens;
+  const explicitUncached = usage.uncachedInputTokens
+    ?? usage.uncached_input_tokens
+    ?? usage.prompt_cache_miss_tokens;
+  const totalPrompt = toNonNeg(usage.prompt_tokens ?? usage.input_tokens ?? usage.inputTokens);
+  const cachedInputTokens = toNonNeg(explicitCached);
+  const uncachedInputTokens = explicitUncached !== undefined && explicitUncached !== null
+    ? toNonNeg(explicitUncached)
+    : Math.max(0, totalPrompt - cachedInputTokens);
+  const outputTokens = toNonNeg(usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens);
+  return { cachedInputTokens, uncachedInputTokens, outputTokens };
+}
+
 export function estimateLlmUsageCostUsd(model, usage = {}) {
   const rate = pricingForModel(model);
-  const cached = Math.max(0, Number(usage.cachedInputTokens ?? usage.cached_input_tokens ?? 0) || 0);
-  const uncached = Math.max(0, Number(usage.uncachedInputTokens ?? usage.uncached_input_tokens ?? 0) || 0);
-  const output = Math.max(0, Number(usage.outputTokens ?? usage.output_tokens ?? 0) || 0);
-  return ((cached * rate.cachedInput) + (uncached * rate.input) + (output * rate.output)) / 1_000_000;
+  const tokens = normalizeLlmUsageTokens(usage);
+  return ((tokens.cachedInputTokens * rate.cachedInput)
+    + (tokens.uncachedInputTokens * rate.input)
+    + (tokens.outputTokens * rate.output)) / 1_000_000;
+}
+
+export function calculateEquivalentTokens(model, usage = {}) {
+  const costUsd = estimateLlmUsageCostUsd(model, usage);
+  if (!Number.isFinite(costUsd) || costUsd <= 0) return 0;
+  return Math.max(1, Math.ceil((costUsd * 1_000_000) / QUOTA_BASE_INPUT_USD_PER_1M));
+}
+
+export function estimateEquivalentTokenCostCny(equivalentTokens) {
+  const amount = Math.max(0, Number(equivalentTokens) || 0);
+  if (amount <= 0) return 0;
+  return Number(((amount / 1_000_000) * QUOTA_BASE_INPUT_USD_PER_1M * USD_TO_CNY_RATE).toFixed(4));
 }
 
 export function estimateLlmCacheSavingsUsd(model, usage = {}) {
   const rate = pricingForModel(model);
-  const cached = Math.max(0, Number(usage.cachedInputTokens ?? usage.cached_input_tokens ?? 0) || 0);
-  return Math.max(0, cached * (rate.input - rate.cachedInput)) / 1_000_000;
+  const tokens = normalizeLlmUsageTokens(usage);
+  return Math.max(0, tokens.cachedInputTokens * (rate.input - rate.cachedInput)) / 1_000_000;
 }
 
 function dateKeyFromIso(value, fallbackMs) {

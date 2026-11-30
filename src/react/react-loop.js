@@ -1808,6 +1808,7 @@ export class ReactLoop {
         assertRecoveryActive();
       } catch (error) {
         assertRecoveryActive();
+        if (error?.code === "llm_quota_exceeded") throw error;
         const normalized = safeError(error);
         emit("error", { code: normalized.code, message: normalized.message });
         const deterministicVideoAction = deterministicStrategyVideoFallback(
@@ -2599,6 +2600,7 @@ export class ReactLoop {
         assertRecoveryActive();
       } catch (error) {
         assertRecoveryActive();
+        if (error?.code === "llm_quota_exceeded") throw error;
         const normalized = safeError(error);
         consecutiveToolFailures += 1;
         failuresByCapability.set(action.tool, (failuresByCapability.get(action.tool) ?? 0) + 1);
