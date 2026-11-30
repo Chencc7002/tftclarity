@@ -302,5 +302,6 @@ test("ReAct tool schemas and frontend UI expose shared unit scope filter across 
   assert.match(emblemJs, /mountUnitScopeFilter/);
   assert.match(appJs, /mountUnitScopeFilter/);
   assert.match(appJs, /loadUnitScopeCatalog/);
+  assert.match(appJs, /key === "excludeUnits" \|\| value\.length > 0/);
   assert.match(appJs, /mountResultUnitScopeFilter/);
 });

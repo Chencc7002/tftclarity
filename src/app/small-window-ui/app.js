@@ -980,7 +980,7 @@ function structuredQuickTask(task, values = {}) {
             ? value.map((entry) => String(entry ?? "").trim()).filter(Boolean)
             : String(value ?? "").trim()
         ])
-        .filter(([, value]) => (Array.isArray(value) ? value.length > 0 : Boolean(value)))
+        .filter(([key, value]) => (Array.isArray(value) ? (key === "excludeUnits" || value.length > 0) : Boolean(value)))
     )
   };
 }
