@@ -174,7 +174,7 @@ test("S19 emblem rankings isolate excludeUnits cache keys and coalesce 50 concur
     }]])
   });
 
-  // 50 concurrent default requests -> 1 upstream call
+  // 50 concurrent default S19 requests (default excludes Smeech) -> 1 upstream call
   const defaultBurst = await Promise.all(Array.from({ length: 50 }, (_, i) => handleRecommendRequest({
     input: "查询可合成转职强度排行",
     seasonContextId: "set19-pbe",
@@ -182,23 +182,25 @@ test("S19 emblem rankings isolate excludeUnits cache keys and coalesce 50 concur
     quickTask: { schemaVersion: "quick-task.v1", requestId: `d-${i}`, id: "emblem-rankings", operation: "emblem_rankings", arguments: {} }
   }, runtime)));
   assert.equal(defaultBurst.every((r) => r.statusCode === 200), true);
+  assert.deepEqual(defaultBurst[0].payload.query.excludeUnits, [SMEECH]);
   assert.equal(upstreamCalls, 1);
-  const defaultAvg = defaultBurst[0].payload.rows[0].stats.avgPlacement;
+  const defaultExcludedAvg = defaultBurst[0].payload.rows[0].stats.avgPlacement;
 
-  // 50 concurrent excluded-Smeech requests -> 1 more upstream call, distinct stats
-  const excludedBurst = await Promise.all(Array.from({ length: 50 }, (_, i) => handleRecommendRequest({
+  // 50 concurrent explicit include-Smeech requests (`excludeUnits: []`) -> 1 more upstream call, distinct stats
+  const includedBurst = await Promise.all(Array.from({ length: 50 }, (_, i) => handleRecommendRequest({
     input: "查询可合成转职强度排行",
     seasonContextId: "set19-pbe",
     preferences: { conclusionMode: "off" },
-    quickTask: { schemaVersion: "quick-task.v1", requestId: `e-${i}`, id: "emblem-rankings", operation: "emblem_rankings", arguments: { excludeUnits: [SMEECH] } }
+    quickTask: { schemaVersion: "quick-task.v1", requestId: `e-${i}`, id: "emblem-rankings", operation: "emblem_rankings", arguments: { excludeUnits: [] } }
   }, runtime)));
-  assert.equal(excludedBurst.every((r) => r.statusCode === 200), true);
+  assert.equal(includedBurst.every((r) => r.statusCode === 200), true);
+  assert.deepEqual(includedBurst[0].payload.query.excludeUnits, []);
   assert.equal(upstreamCalls, 2);
-  const excludedAvg = excludedBurst[0].payload.rows[0].stats.avgPlacement;
-  assert.notEqual(defaultAvg, excludedAvg);
-  assert.ok(excludedAvg > defaultAvg);
+  const includedAvg = includedBurst[0].payload.rows[0].stats.avgPlacement;
+  assert.notEqual(defaultExcludedAvg, includedAvg);
+  assert.ok(defaultExcludedAvg > includedAvg);
 
-  // Warm repeat -> 0 additional upstream calls
+  // Warm repeat (explicit `[SMEECH]` hits same cache entry as default) -> 0 additional upstream calls
   const warm = await handleRecommendRequest({
     input: "查询可合成转职强度排行",
     seasonContextId: "set19-pbe",

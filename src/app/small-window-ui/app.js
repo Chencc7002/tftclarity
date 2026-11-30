@@ -3440,7 +3440,7 @@ async function loadUnitScopeCatalog(seasonContextId, locale) {
 function unitScopeFilterArgs(scope = {}) {
   return {
     ...(scope.includeUnits?.length ? { includeUnits: scope.includeUnits } : {}),
-    ...(scope.excludeUnits?.length ? { excludeUnits: scope.excludeUnits } : {})
+    ...(Array.isArray(scope.excludeUnits) ? { excludeUnits: scope.excludeUnits } : {})
   };
 }
 

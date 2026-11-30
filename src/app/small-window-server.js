@@ -329,7 +329,7 @@ function normalizeQuickTask(value) {
         }
         if (!list.includes(normalized)) list.push(normalized);
       }
-      if (list.length) args[key] = list;
+      if (key === "excludeUnits" || list.length) args[key] = list;
       continue;
     }
     const normalized = String(raw ?? "").normalize("NFKC").trim();
@@ -420,7 +420,7 @@ function resolvedQuickTaskEntities(task, catalog) {
   };
 }
 
-function directParsedForQuickTask(task, input, catalog, preferences) {
+function directParsedForQuickTask(task, input, catalog, preferences, seasonContext = null) {
   const parsed = parseQuery(input, { catalog, compQuery: preferences });
   const resolved = resolvedQuickTaskEntities(task, catalog);
   const resolvedItems = [resolved.item1, resolved.item2].filter(Boolean);
@@ -436,10 +436,24 @@ function directParsedForQuickTask(task, input, catalog, preferences) {
   const categoryRankingTask = task.id === "item-performance" || task.id === "special-items";
   const complete = resolved.complete
     && (!categoryRankingTask || (parsed.itemCategories ?? []).length > 0);
+  const effectiveCarrierItem = task.id === "item-carriers" ? (resolved.item ?? parsed.carrierItem ?? null) : null;
+  const effectivePerformanceItem = task.id === "item-performance" ? (resolved.item ?? parsed.performanceItem ?? null) : null;
+  const isEmblemTask = (parsed.itemCategories ?? []).includes("emblem")
+    || isEmblemItemApiName(effectiveCarrierItem, catalog)
+    || isEmblemItemApiName(effectivePerformanceItem, catalog)
+    || resolvedItems.some((apiName) => isEmblemItemApiName(apiName, catalog));
+  const defaultedScope = applyDefaultSet19EmblemExclude(task.arguments ?? {}, {
+    seasonContext: seasonContext ?? (
+      /^set19-/iu.test(String(preferences?.seasonContextId ?? "")) ? { season: 19 } : null
+    ),
+    catalog,
+    isEmblemQuery: isEmblemTask,
+    targetUnitApiName: resolved.unit ?? parsed.unit ?? null
+  });
   const entityProjection = {
     ...(resolved.unit ? { unit: resolved.unit } : {}),
     ...(task.id === "item-performance" ? {
-      performanceItem: resolved.item ?? parsed.performanceItem ?? null,
+      performanceItem: effectivePerformanceItem,
       lockedItems: [],
       ownedItems: [],
       comparisonItems: []
@@ -456,14 +470,14 @@ function directParsedForQuickTask(task, input, catalog, preferences) {
       comparisonMode: "exclusive_presence"
     } : {}),
     ...(task.id === "item-carriers" ? {
-      carrierItem: resolved.item ?? parsed.carrierItem ?? null,
+      carrierItem: effectiveCarrierItem,
       lockedItems: [],
       ownedItems: [],
       comparisonItems: []
     } : {}),
     ...(resolved.trait ? { traitFilters: [resolved.trait] } : {}),
-    ...(task.arguments?.includeUnits?.length ? { includeUnits: [...task.arguments.includeUnits] } : {}),
-    ...(task.arguments?.excludeUnits?.length ? { excludeUnits: [...task.arguments.excludeUnits] } : {})
+    ...(defaultedScope?.includeUnits?.length ? { includeUnits: [...defaultedScope.includeUnits] } : {}),
+    ...(Array.isArray(defaultedScope?.excludeUnits) ? { excludeUnits: [...defaultedScope.excludeUnits] } : {})
   };
   return {
     ...parsed,
@@ -3828,6 +3842,31 @@ export function createSmallWindowRuntime(options = {}) {
   };
 }
 
+function isEmblemItemApiName(apiName, catalog) {
+  if (!apiName || !catalog?.itemByApiName) return false;
+  return catalog.itemByApiName.get(String(apiName).trim())?.category === "emblem";
+}
+
+function applyDefaultSet19EmblemExclude(input = {}, {
+  seasonContext = null,
+  catalog = null,
+  isEmblemQuery = false,
+  targetUnitApiName = null
+} = {}) {
+  if (!isEmblemQuery || Number(seasonContext?.season) !== 19) return input;
+  // Preserve explicit caller choice, including `excludeUnits: []` when toggled off.
+  if (Array.isArray(input?.excludeUnits)) return input;
+  const smeech = catalog?.unitByApiName?.get?.(SET19_EMBLEM_EXCLUDE_UNIT);
+  if (!smeech || smeech.current === false) return input;
+  if (targetUnitApiName && String(targetUnitApiName) === SET19_EMBLEM_EXCLUDE_UNIT) return input;
+  const includeUnits = Array.isArray(input?.includeUnits) ? input.includeUnits.map(String) : [];
+  if (includeUnits.includes(SET19_EMBLEM_EXCLUDE_UNIT)) return input;
+  return {
+    ...(input ?? {}),
+    excludeUnits: [SET19_EMBLEM_EXCLUDE_UNIT]
+  };
+}
+
 function buildSet19EmblemUnitFilter(seasonContext, catalog) {
   if (Number(seasonContext?.season) !== 19) return null;
   const unit = catalog?.unitByApiName?.get?.(SET19_EMBLEM_EXCLUDE_UNIT);
@@ -6275,7 +6314,12 @@ async function handleRecommendRequestInternal(body, runtime, context = {}) {
     let includeUnits = [];
     let excludeUnits = [];
     try {
-      const scopeFilter = normalizeUnitScopeFilter(quickTask.arguments, { catalog });
+      const defaultedArgs = applyDefaultSet19EmblemExclude(quickTask.arguments, {
+        seasonContext,
+        catalog,
+        isEmblemQuery: true
+      });
+      const scopeFilter = normalizeUnitScopeFilter(defaultedArgs, { catalog });
       includeUnits = scopeFilter.includeUnits;
       excludeUnits = scopeFilter.excludeUnits;
     } catch {
@@ -6619,7 +6663,7 @@ async function handleRecommendRequestInternal(body, runtime, context = {}) {
     return completeResponse(executed);
   }
   const parsedForIntent = quickTask
-    ? directParsedForQuickTask(quickTask, input, catalog, preferences)
+    ? directParsedForQuickTask(quickTask, input, catalog, preferences, seasonContext)
     : parseQuery(input, { catalog });
   const extendedUnitBuildTimeoutMs = parsedForIntent.unit
     && ["unit_item_rankings", "unit_emblem_rankings"].includes(parsedForIntent.intent)
@@ -7625,7 +7669,15 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
     const queryEmblems = async (input, toolContext, carriers) => {
       toolContext.signal?.throwIfAborted?.();
       const loaded = await resources();
-      const query = scopedEmblemQuery(carriers ? input : { ...input, recipeBase: input.recipeBase ?? "all" }, preferences);
+      const defaultedInput = applyDefaultSet19EmblemExclude(input, {
+        seasonContext,
+        catalog: loaded.catalog,
+        isEmblemQuery: true
+      });
+      const query = scopedEmblemQuery(
+        carriers ? defaultedInput : { ...defaultedInput, recipeBase: defaultedInput.recipeBase ?? "all" },
+        preferences
+      );
       const result = carriers
         ? await cachedEmblemQuery(
           runtime,
@@ -7805,11 +7857,21 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
       const lockedItems = [...new Set((input.lockedItems ?? []).map(String))];
       const excludedItems = [...new Set((input.excludedItems ?? []).map(String))];
       const itemCategories = [...new Set((input.itemCategories ?? []).map(String))];
-      const { includeUnits, excludeUnits } = normalizeUnitScopeFilter(input, {
+      const performanceItem = String(input.performanceItem ?? "").trim() || null;
+      const isEmblemUnitQuery = itemCategories.includes("emblem")
+        || isEmblemItemApiName(performanceItem, loaded.catalog)
+        || lockedItems.some((apiName) => isEmblemItemApiName(apiName, loaded.catalog))
+        || comparisonItems.some((apiName) => isEmblemItemApiName(apiName, loaded.catalog));
+      const defaultedInput = applyDefaultSet19EmblemExclude(input, {
+        seasonContext,
+        catalog: loaded.catalog,
+        isEmblemQuery: isEmblemUnitQuery,
+        targetUnitApiName: unitApiName || null
+      });
+      const { includeUnits, excludeUnits } = normalizeUnitScopeFilter(defaultedInput, {
         catalog: loaded.catalog,
         forbiddenUnits: unitApiName ? [unitApiName] : []
       });
-      const performanceItem = String(input.performanceItem ?? "").trim() || null;
       const requestedPrimaryMetric = String(input.primaryMetric ?? "top4Rate");
       const primaryMetric = ["top4Rate", "winRate", "avgPlacement", "games"]
         .includes(requestedPrimaryMetric)
@@ -8028,7 +8090,12 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
       toolContext.signal?.throwIfAborted?.();
       const loaded = await resources();
       const itemApiName = String(input.item ?? "").trim();
-      const { includeUnits, excludeUnits } = normalizeUnitScopeFilter(input, { catalog: loaded.catalog });
+      const defaultedInput = applyDefaultSet19EmblemExclude(input, {
+        seasonContext,
+        catalog: loaded.catalog,
+        isEmblemQuery: isEmblemItemApiName(itemApiName, loaded.catalog)
+      });
+      const { includeUnits, excludeUnits } = normalizeUnitScopeFilter(defaultedInput, { catalog: loaded.catalog });
       const result = await runtime.recommendForInputImpl(`${itemApiName}适合谁`, {
         catalog: loaded.catalog,
         metaTFTClient: runtime.metaTFTClient,

@@ -163,7 +163,7 @@ test("S19 emblem rankings expose Smeech exclusion option, pass MetaTFT exclusion
     compsClient: { getUnitItemsProcessed: async () => ({ units: { [UNIT]: { avg: 4.3 } } }) }
   });
 
-  // Default S19 query includes Smeech (excludeUnits: []) and exposes emblemUnitFilter
+  // Default S19 query excludes Smeech by default and exposes emblemUnitFilter
   const defaultRes = await handleRecommendRequest({
     input: "查询可合成转职强度排行",
     seasonContextId: "set19-pbe",
@@ -171,31 +171,32 @@ test("S19 emblem rankings expose Smeech exclusion option, pass MetaTFT exclusion
     quickTask: { schemaVersion: "quick-task.v1", requestId: "s19-default", id: "emblem-rankings", operation: "emblem_rankings", arguments: {} }
   }, runtime);
   assert.equal(defaultRes.statusCode, 200);
-  assert.deepEqual(defaultRes.payload.query.excludeUnits, []);
+  assert.deepEqual(defaultRes.payload.query.excludeUnits, [SMEECH]);
   assert.equal(defaultRes.payload.emblemUnitFilter?.apiName, SMEECH);
   assert.equal(defaultRes.payload.emblemUnitFilter?.name, "史密奇");
-  assert.equal(receivedItemParams["sf[0][and][0][unit_unique]"], undefined);
+  assert.equal(receivedItemParams["sf[0][and][0][unit_unique]"], `!${SMEECH}-1`);
+  assert.match(defaultRes.payload.source.url, /unit_unique=%21DA_Smeech19-1/);
+  assert.match(defaultRes.payload.text, /已排除史密奇/);
   assert.match(defaultRes.payload.text, /斗士纹章/);
 
-  // Excluding Smeech injects sf[0][and][0][unit_unique]=!DA_Smeech19-1 and updates URL/summary
-  const excludedRes = await handleRecommendRequest({
+  // Explicit empty excludeUnits opts back into including Smeech
+  const includedRes = await handleRecommendRequest({
     input: "查询可合成转职强度排行",
     seasonContextId: "set19-pbe",
     preferences: { conclusionMode: "off" },
-    quickTask: { schemaVersion: "quick-task.v1", requestId: "s19-excl", id: "emblem-rankings", operation: "emblem_rankings", arguments: { excludeUnits: [SMEECH] } }
+    quickTask: { schemaVersion: "quick-task.v1", requestId: "s19-incl", id: "emblem-rankings", operation: "emblem_rankings", arguments: { excludeUnits: [] } }
   }, runtime);
-  assert.equal(excludedRes.statusCode, 200);
-  assert.deepEqual(excludedRes.payload.query.excludeUnits, [SMEECH]);
-  assert.equal(receivedItemParams["sf[0][and][0][unit_unique]"], `!${SMEECH}-1`);
-  assert.match(excludedRes.payload.source.url, /unit_unique=%21DA_Smeech19-1/);
-  assert.match(excludedRes.payload.text, /已排除史密奇/);
+  assert.equal(includedRes.statusCode, 200);
+  assert.deepEqual(includedRes.payload.query.excludeUnits, []);
+  assert.equal(receivedItemParams["sf[0][and][0][unit_unique]"], undefined);
+  assert.doesNotMatch(includedRes.payload.text, /已排除史密奇/);
 
-  // Carrier lookup on PBE with excludeUnits routes to unit_builds with the same exclusion filter
+  // Carrier lookup on PBE defaults to excluding Smeech when excludeUnits is omitted
   const carrierRes = await handleRecommendRequest({
     input: "常见携带英雄",
     seasonContextId: "set19-pbe",
     preferences: { conclusionMode: "off" },
-    quickTask: { schemaVersion: "quick-task.v1", requestId: "s19-carriers-excl", id: "emblem-carriers", operation: "emblem_carriers", arguments: { item: A, excludeUnits: [SMEECH] } }
+    quickTask: { schemaVersion: "quick-task.v1", requestId: "s19-carriers-default", id: "emblem-carriers", operation: "emblem_carriers", arguments: { item: A } }
   }, runtime);
   assert.equal(carrierRes.statusCode, 200);
   assert.equal(receivedCarrierPlan.endpoint, "unit_builds");
