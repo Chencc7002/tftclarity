@@ -94,6 +94,8 @@ export function buildQueryContext(parsedQuery, options = {}) {
     : defaultStarLevelForUnit(parsedQuery.unit, catalog);
   const itemCount = parsedQuery.itemCount ?? 3;
   const lockedItems = parsedQuery.lockedItems ?? parsedQuery.ownedItems ?? [];
+  const includeUnits = [...new Set((parsedQuery.includeUnits ?? []).map((v) => String(v ?? "").trim()).filter(Boolean))].sort();
+  const excludeUnits = [...new Set((parsedQuery.excludeUnits ?? []).map((v) => String(v ?? "").trim()).filter(Boolean))].sort();
   const requestedItemPolicy = parsedQuery.itemPolicy ?? preferences.itemPolicy;
   const explicitOrdinaryOnly = requestedItemPolicy === "ordinary_only" && (
     parsedQuery.parser?.itemPolicyExplicit === true
@@ -201,6 +203,8 @@ export function buildQueryContext(parsedQuery, options = {}) {
     itemCount,
     traitFilters,
     comp,
+    includeUnits,
+    excludeUnits,
     itemPolicy,
     itemPolicyScope,
     itemCategories,

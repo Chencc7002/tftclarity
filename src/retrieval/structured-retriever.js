@@ -5,7 +5,7 @@ const OPERATION_REGISTRY = Object.freeze({
     source: "metatft",
     params: Object.freeze([
       "unit", "days", "patch", "queue", "rank", "starLevel", "itemCount", "traitFilters",
-      "comp", "itemPolicy", "itemCategories",
+      "comp", "includeUnits", "excludeUnits", "itemPolicy", "itemCategories",
       "lockedItems", "excludedItems", "comparisonItems", "performanceItem", "minSamples"
     ])
   }),
@@ -23,11 +23,11 @@ const OPERATION_REGISTRY = Object.freeze({
     source: "metatft",
     params: Object.freeze([
       "item", "days", "patch", "queue", "rank", "minSamples", "limit",
-      "buildLimit", "positiveOnly", "sort"
+      "buildLimit", "positiveOnly", "sort", "includeUnits", "excludeUnits"
     ])
   }),
-  emblem_rankings: Object.freeze({ source: "metatft", params: Object.freeze(["days", "rank", "minSamples", "recipeBase", "primaryMetric", "apiNames", "excludeUnits", "limit"]) }),
-  emblem_carriers: Object.freeze({ source: "metatft", params: Object.freeze(["item", "days", "rank", "minSamples", "excludeUnits"]) }),
+  emblem_rankings: Object.freeze({ source: "metatft", params: Object.freeze(["days", "rank", "minSamples", "recipeBase", "primaryMetric", "apiNames", "includeUnits", "excludeUnits", "limit"]) }),
+  emblem_carriers: Object.freeze({ source: "metatft", params: Object.freeze(["item", "days", "rank", "minSamples", "includeUnits", "excludeUnits"]) }),
   comps_rankings: Object.freeze({
     source: "metatft",
     params: Object.freeze(["unit", "mention", "days", "patch", "queue", "rank", "minSamples", "metrics", "limit", "strategy"])

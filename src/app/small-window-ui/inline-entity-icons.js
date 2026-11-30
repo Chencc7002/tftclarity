@@ -16,7 +16,8 @@ const SKIP_ANCESTOR_SELECTOR = [
   ".entity-confirmation-choices", ".emblem-unit-filter-icon",
   ".comparison-name", ".item-ranking-head", ".carrier-ranking-head",
   ".entity-detail-head", ".stable-item-head", ".full-trait-row",
-  ".condition-chip", ".result-header-card", ".extra-build-item", ".extra-builds-filter-chip"
+  ".condition-chip", ".result-header-card", ".extra-build-item", ".extra-builds-filter-chip",
+  ".unit-scope-filter"
 ].join(",");
 const ICON_BEARING_HEADER_SELECTOR = ".card-head, header";
 const PROSE_DEDUP_CONTAINER_SELECTOR = ".generated-conclusion, .conclusion-card, .chat-model-conclusion, .comparison-summary, .summary";

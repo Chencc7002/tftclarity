@@ -1,5 +1,6 @@
 import { DEFAULT_QUERY_OPTIONS } from "../data/static-data.js";
-import { compStructuredFilterParams } from "./comp-filter.js";
+import { compStructuredFilterEntries } from "./comp-filter.js";
+import { unitScopeFilterEntries } from "./unit-scope-filter.js";
 
 export function createUnitTierNumItemsParam(unitApiName, starLevels, itemCount) {
   return starLevels
@@ -8,7 +9,12 @@ export function createUnitTierNumItemsParam(unitApiName, starLevels, itemCount) 
 }
 
 export function planMetaTFTUnitBuilds(query) {
-  if (String(query.queue ?? DEFAULT_QUERY_OPTIONS.queue).toUpperCase() === "PBE") {
+  const unitScopeEntries = unitScopeFilterEntries(query);
+  const hasUnitScope = unitScopeEntries.length > 0;
+  const queue = String(query.queue ?? DEFAULT_QUERY_OPTIONS.queue);
+  const isPbe = queue.toUpperCase() === "PBE";
+
+  if (isPbe && !hasUnitScope) {
     const [patch, buildPatch = ""] = String(query.patch ?? DEFAULT_QUERY_OPTIONS.patch).split("_", 2);
     return {
       endpoint: "unit_builds",
@@ -30,11 +36,11 @@ export function planMetaTFTUnitBuilds(query) {
   const params = {
     formatnoarray: "true",
     compact: "true",
-    queue: query.queue ?? DEFAULT_QUERY_OPTIONS.queue,
+    queue,
     patch: query.patch ?? DEFAULT_QUERY_OPTIONS.patch,
     days: String(query.days ?? DEFAULT_QUERY_OPTIONS.days),
-    rank: (query.rankFilter ?? DEFAULT_QUERY_OPTIONS.rankFilter).join(","),
-    permit_filter_adjustment: "true",
+    rank: isPbe ? "" : (query.rankFilter ?? DEFAULT_QUERY_OPTIONS.rankFilter).join(","),
+    permit_filter_adjustment: hasUnitScope ? "false" : "true",
     unit_tier_numitems_unique: createUnitTierNumItemsParam(query.unit, query.starLevel, query.itemCount)
   };
 
@@ -42,7 +48,13 @@ export function planMetaTFTUnitBuilds(query) {
     params.trait = query.traitFilters;
   }
 
-  Object.assign(params, compStructuredFilterParams(query.comp));
+  const structuredEntries = [
+    ...compStructuredFilterEntries(query.comp),
+    ...unitScopeEntries
+  ];
+  for (const [index, entry] of structuredEntries.entries()) {
+    params[`sf[0][and][${index}][${entry.key}]`] = entry.value;
+  }
 
   return {
     endpoint: "unit_builds",
@@ -74,11 +86,10 @@ export function planMetaTFTCompCandidates(query) {
 export function planMetaTFTItemCarrierBuilds(query) {
   const item = String(query.item ?? "").trim();
   if (!item) throw new TypeError("planMetaTFTItemCarrierBuilds requires item");
-  const excludeUnits = Array.isArray(query.excludeUnits)
-    ? [...new Set(query.excludeUnits.map((value) => String(value ?? "").trim()).filter(Boolean))].sort()
-    : [];
+  const unitScopeEntries = unitScopeFilterEntries(query);
+  const hasUnitScope = unitScopeEntries.length > 0;
   const queue = String(query.queue ?? DEFAULT_QUERY_OPTIONS.queue);
-  if (queue.toUpperCase() === "PBE" && !excludeUnits.length) {
+  if (queue.toUpperCase() === "PBE" && !hasUnitScope) {
     const [patch, buildPatch = ""] = String(query.patch ?? DEFAULT_QUERY_OPTIONS.patch).split("_", 2);
     return {
       endpoint: "item_detail",
@@ -101,11 +112,11 @@ export function planMetaTFTItemCarrierBuilds(query) {
     patch: query.patch ?? DEFAULT_QUERY_OPTIONS.patch,
     days: String(query.days ?? DEFAULT_QUERY_OPTIONS.days),
     rank: queue.toUpperCase() === "PBE" ? "" : (query.rankFilter ?? DEFAULT_QUERY_OPTIONS.rankFilter).join(","),
-    permit_filter_adjustment: excludeUnits.length ? "false" : "true",
+    permit_filter_adjustment: hasUnitScope ? "false" : "true",
     item_unique: `${item}-1`,
-    ...Object.fromEntries(excludeUnits.map((apiName, index) => [
-      `sf[0][and][${index}][unit_unique]`,
-      `!${apiName}-1`
+    ...Object.fromEntries(unitScopeEntries.map((entry, index) => [
+      `sf[0][and][${index}][${entry.key}]`,
+      entry.value
     ]))
   };
   return {

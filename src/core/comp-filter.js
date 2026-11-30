@@ -160,15 +160,20 @@ export function createUnavailableCompConstraint(options = {}) {
   };
 }
 
-export function compStructuredFilterParams(compConstraint) {
-  if (compConstraint?.status !== "applied" || !compConstraint?.value) return {};
+export function compStructuredFilterEntries(compConstraint) {
+  if (compConstraint?.status !== "applied" || !compConstraint?.value) return [];
   const parsed = parseCompSignature(compConstraint.value.id);
-  if (!parsed) return {};
+  if (!parsed) return [];
 
-  const filters = [
+  return [
     ...parsed.units.map((unit) => ({ key: "unit_unique", value: `${unit}-1` })),
     ...parsed.traits.map((trait) => ({ key: "trait", value: trait }))
   ];
+}
+
+export function compStructuredFilterParams(compConstraint) {
+  const filters = compStructuredFilterEntries(compConstraint);
+  if (!filters.length) return {};
   return Object.fromEntries(filters.map((filter, index) => [
     `sf[0][and][${index}][${filter.key}]`,
     filter.value

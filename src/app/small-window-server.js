@@ -15,6 +15,7 @@ import {
   queryEmblemRankings,
   scopedEmblemQuery
 } from "../core/emblem-rankings.js";
+import { normalizeUnitScopeFilter } from "../core/unit-scope-filter.js";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
@@ -236,14 +237,14 @@ export const REACT_UNIT_BUILD_CACHE_TTL_MS = 30 * 60 * 1000;
 export const REACT_UNIT_BUILD_STALE_RETENTION_MS = 24 * 60 * 60 * 1000;
 const QUICK_TASK_SCHEMA_VERSION = "quick-task.v1";
 const QUICK_TASK_DEFINITIONS = new Map([
-  ["emblem-rankings", { operation: "emblem_rankings", intent: "emblem_rankings", required: [], optional: ["excludeUnits"] }],
-  ["emblem-carriers", { operation: "emblem_carriers", intent: "emblem_carriers", required: ["item"], optional: ["excludeUnits"] }],
-  ["unit-build", { operation: "unit_build_rankings", intent: "unit_build_rankings", required: ["champion"] }],
-  ["unit-build-completion", { operation: "unit_build_completion", intent: "unit_build_completion", required: ["champion", "item1"], optional: ["item2"] }],
-  ["item-performance", { operation: "unit_item_rankings", intent: "unit_item_rankings", required: ["champion", "itemCategory"] }],
-  ["item-comparison", { operation: "unit_item_comparison", intent: "unit_item_comparison", required: ["champion", "item1", "item2"] }],
-  ["item-carriers", { operation: "item_carrier_rankings", intent: "item_carrier_rankings", required: ["item"] }],
-  ["special-items", { operation: "unit_item_rankings", intent: "unit_item_rankings", required: ["champion", "specialCategory"] }],
+  ["emblem-rankings", { operation: "emblem_rankings", intent: "emblem_rankings", required: [], optional: ["includeUnits", "excludeUnits", "apiNames"] }],
+  ["emblem-carriers", { operation: "emblem_carriers", intent: "emblem_carriers", required: ["item"], optional: ["includeUnits", "excludeUnits"] }],
+  ["unit-build", { operation: "unit_build_rankings", intent: "unit_build_rankings", required: ["champion"], optional: ["includeUnits", "excludeUnits"] }],
+  ["unit-build-completion", { operation: "unit_build_completion", intent: "unit_build_completion", required: ["champion", "item1"], optional: ["item2", "includeUnits", "excludeUnits"] }],
+  ["item-performance", { operation: "unit_item_rankings", intent: "unit_item_rankings", required: ["champion", "itemCategory"], optional: ["includeUnits", "excludeUnits"] }],
+  ["item-comparison", { operation: "unit_item_comparison", intent: "unit_item_comparison", required: ["champion", "item1", "item2"], optional: ["includeUnits", "excludeUnits"] }],
+  ["item-carriers", { operation: "item_carrier_rankings", intent: "item_carrier_rankings", required: ["item"], optional: ["includeUnits", "excludeUnits"] }],
+  ["special-items", { operation: "unit_item_rankings", intent: "unit_item_rankings", required: ["champion", "specialCategory"], optional: ["includeUnits", "excludeUnits"] }],
   ["comp-rankings", { operation: "comp_rankings", intent: "comp_rankings", required: [] }],
   ["comp-trends", { operation: "comp_trends", intent: "comp_trends", required: [] }],
   ["hero-comps", { operation: "comp_rankings", intent: "comp_rankings", required: ["champion"] }],
@@ -315,19 +316,20 @@ function normalizeQuickTask(value) {
   const args = {};
   for (const [key, raw] of Object.entries(rawArguments)) {
     if (!allowed.has(key)) throw invalidQuickTask(`quickTask argument is not supported: ${key}`);
-    if (key === "excludeUnits") {
-      if (!Array.isArray(raw)) throw invalidQuickTask("quickTask argument excludeUnits must be an array");
-      if (raw.length > 3) throw invalidQuickTask("quickTask argument excludeUnits supports at most 3 units");
-      const units = [];
+    if (key === "includeUnits" || key === "excludeUnits" || key === "apiNames") {
+      const maxItems = key === "apiNames" ? 20 : 3;
+      if (!Array.isArray(raw)) throw invalidQuickTask(`quickTask argument ${key} must be an array`);
+      if (raw.length > maxItems) throw invalidQuickTask(`quickTask argument ${key} supports at most ${maxItems} items`);
+      const list = [];
       for (const entry of raw) {
-        if (typeof entry !== "string") throw invalidQuickTask("quickTask argument excludeUnits items must be strings");
+        if (typeof entry !== "string") throw invalidQuickTask(`quickTask argument ${key} items must be strings`);
         const normalized = entry.normalize("NFKC").trim();
         if (!normalized || normalized.length > 120) {
-          throw invalidQuickTask("quickTask argument excludeUnits item is invalid");
+          throw invalidQuickTask(`quickTask argument ${key} item is invalid`);
         }
-        if (!units.includes(normalized)) units.push(normalized);
+        if (!list.includes(normalized)) list.push(normalized);
       }
-      if (units.length) args[key] = units;
+      if (list.length) args[key] = list;
       continue;
     }
     const normalized = String(raw ?? "").normalize("NFKC").trim();
@@ -380,6 +382,9 @@ function quickTaskExecutionInput(task) {
 function resolveQuickTaskEntity(task, argumentName, entityType, catalog) {
   const mention = task.arguments?.[argumentName];
   if (!mention) return null;
+  if (entityType === "unit" && catalog.unitByApiName.has(mention)) return mention;
+  if (entityType === "item" && catalog.itemByApiName.has(mention)) return mention;
+  if (entityType === "trait" && catalog.traitByFilterId.has(mention)) return mention;
   const parsed = parseQuery(mention, { catalog });
   const matches = (parsed.parser?.entityMatches ?? [])
     .filter((entry) => entry.entityType === entityType)
@@ -456,7 +461,9 @@ function directParsedForQuickTask(task, input, catalog, preferences) {
       ownedItems: [],
       comparisonItems: []
     } : {}),
-    ...(resolved.trait ? { traitFilters: [resolved.trait] } : {})
+    ...(resolved.trait ? { traitFilters: [resolved.trait] } : {}),
+    ...(task.arguments?.includeUnits?.length ? { includeUnits: [...task.arguments.includeUnits] } : {}),
+    ...(task.arguments?.excludeUnits?.length ? { excludeUnits: [...task.arguments.excludeUnits] } : {})
   };
   return {
     ...parsed,
@@ -2885,9 +2892,14 @@ function serializeRecommendation(result, catalog, meta = {}) {
         }
       }))
     }));
+    const itemRecord = catalog.itemByApiName.get(itemApiName);
+    const isSet19Emblem = itemRecord?.category === "emblem"
+      && (Number(meta.seasonContext?.season) === 19 || /^set19-/iu.test(String(query.seasonContextId ?? "")));
+    const emblemUnitFilter = isSet19Emblem ? buildSet19EmblemUnitFilter({ season: 19 }, catalog) : null;
     return {
       ok: true,
       type: "item_carrier_rankings",
+      ...(emblemUnitFilter ? { emblemUnitFilter } : {}),
       text: result.text,
       answer: {
         summary: result.text,
@@ -2900,7 +2912,11 @@ function serializeRecommendation(result, catalog, meta = {}) {
       carriers,
       query: {
         ...query,
-        itemName: carrierItem(itemApiName).name
+        itemName: carrierItem(itemApiName).name,
+        includeUnits: query.includeUnits ?? [],
+        excludeUnits: query.excludeUnits ?? [],
+        includeUnitNames: (query.includeUnits ?? []).map((apiName) => unitName(apiName, catalog)),
+        excludeUnitNames: (query.excludeUnits ?? []).map((apiName) => unitName(apiName, catalog))
       },
       methodology: result.methodology,
       diagnostics: result.diagnostics,
@@ -2960,6 +2976,10 @@ function serializeRecommendation(result, catalog, meta = {}) {
         unitName: unitName(query.unit, catalog),
         unitIconUrl: resolvedUnitIconUrl(query.unit, catalog, entityDetails),
         traitNames: (query.traitFilters ?? []).map((filterId) => traitName(filterId, catalog)),
+        includeUnits: query.includeUnits ?? [],
+        excludeUnits: query.excludeUnits ?? [],
+        includeUnitNames: (query.includeUnits ?? []).map((apiName) => unitName(apiName, catalog)),
+        excludeUnitNames: (query.excludeUnits ?? []).map((apiName) => unitName(apiName, catalog)),
         ownedItemNames: (query.ownedItems ?? []).map((apiName) => itemName(apiName, catalog)),
         performanceItemName: query.performanceItem ? itemName(query.performanceItem, catalog) : null,
         excludedItemNames: (query.excludedItems ?? []).map((apiName) => itemName(apiName, catalog)),
@@ -3243,6 +3263,10 @@ function serializeRecommendation(result, catalog, meta = {}) {
       itemCount: query.itemCount,
       traitFilters: displayTraitFilters,
       traitNames: displayTraitFilters.map((filterId) => traitName(filterId, catalog)),
+      includeUnits: query.includeUnits ?? [],
+      excludeUnits: query.excludeUnits ?? [],
+      includeUnitNames: (query.includeUnits ?? []).map((apiName) => unitName(apiName, catalog)),
+      excludeUnitNames: (query.excludeUnits ?? []).map((apiName) => unitName(apiName, catalog)),
       traitSource: query.traitFilters?.length
         ? (query.assumptions ?? []).find((entry) => entry.key === "trait_filters")?.source ?? null
         : displayTraitFilters.length
@@ -3804,6 +3828,19 @@ export function createSmallWindowRuntime(options = {}) {
   };
 }
 
+function buildSet19EmblemUnitFilter(seasonContext, catalog) {
+  if (Number(seasonContext?.season) !== 19) return null;
+  const unit = catalog?.unitByApiName?.get?.(SET19_EMBLEM_EXCLUDE_UNIT);
+  const asset = ASSET_RESOLVER.resolveUnit(SET19_EMBLEM_EXCLUDE_UNIT);
+  return {
+    apiName: SET19_EMBLEM_EXCLUDE_UNIT,
+    name: unit?.zhName ?? "史密奇",
+    enName: unit?.enName ? String(unit.enName).replace(/19$/u, "") : "Smeech",
+    iconUrl: asset.iconUrl,
+    fallbackIconUrl: asset.fallbackIconUrl ?? null
+  };
+}
+
 function emblemHotCacheKey(tool, query, seasonContext) {
   return `emblem:${tool}:${JSON.stringify([
     seasonContext?.id ?? DEFAULT_SEASON_CONTEXT_ID,
@@ -3812,6 +3849,7 @@ function emblemHotCacheKey(tool, query, seasonContext) {
     Number(query.days ?? 3),
     [...(query.rank ?? [])].sort(),
     Number(query.minSamples ?? 100),
+    [...(query.includeUnits ?? [])].sort(),
     [...(query.excludeUnits ?? [])].sort(),
     query.item ?? null,
     query.recipeBase ?? null,
@@ -6234,17 +6272,24 @@ async function handleRecommendRequestInternal(body, runtime, context = {}) {
   const { catalog, warning, compsData, aliasMemory, entityDetails } = await loadRuntimeCatalog(runtime, preferences);
   if (["emblem-rankings", "emblem-carriers"].includes(quickTask?.id)) {
     const tool = quickTask.operation;
+    let includeUnits = [];
     let excludeUnits = [];
     try {
-      excludeUnits = normalizeExcludeUnits(quickTask.arguments.excludeUnits, catalog);
+      const scopeFilter = normalizeUnitScopeFilter(quickTask.arguments, { catalog });
+      includeUnits = scopeFilter.includeUnits;
+      excludeUnits = scopeFilter.excludeUnits;
     } catch {
-      return { statusCode: 400, payload: { ok: false, error: "排除单位不在当前赛季棋子目录中", code: "invalid_exclude_unit" } };
+      return { statusCode: 400, payload: { ok: false, error: "筛选棋子不在当前赛季棋子目录中或存在冲突", code: "invalid_exclude_unit" } };
     }
     const query = {
       days: Number(preferences.days ?? 3),
       rank: [...(preferences.rankFilter ?? [])],
       minSamples: Number(preferences.minSamples ?? 100),
-      excludeUnits
+      includeUnits,
+      excludeUnits,
+      ...(tool === "emblem_rankings" && quickTask.arguments.apiNames?.length
+        ? { apiNames: [...quickTask.arguments.apiNames] }
+        : {})
     };
     if (tool === "emblem_carriers") {
       const input = quickTask.arguments.item;
@@ -6284,20 +6329,13 @@ async function handleRecommendRequestInternal(body, runtime, context = {}) {
       return { statusCode: 502, payload: { ok: false, error: "转职数据查询失败，请重试", code: "emblem_query_failed" } };
     }
     const payload = execution.result;
-    const emblemUnitFilter = Number(seasonContext?.season) === 19
-      ? (() => {
-        const unit = catalog.unitByApiName.get(SET19_EMBLEM_EXCLUDE_UNIT);
-        const asset = ASSET_RESOLVER.resolveUnit(SET19_EMBLEM_EXCLUDE_UNIT);
-        return {
-          apiName: SET19_EMBLEM_EXCLUDE_UNIT,
-          name: unit?.zhName ?? "史密奇",
-          enName: unit?.enName ? String(unit.enName).replace(/19$/u, "") : "Smeech",
-          iconUrl: asset.iconUrl,
-          fallbackIconUrl: asset.fallbackIconUrl ?? null
-        };
-      })()
-      : null;
-    if (tool === "emblem_rankings") payload.emblemUnitFilter = emblemUnitFilter;
+    const emblemUnitFilter = buildSet19EmblemUnitFilter(seasonContext, catalog);
+    if (tool === "emblem_rankings" || emblemUnitFilter) payload.emblemUnitFilter = emblemUnitFilter;
+    const includedUnitNames = (payload.query?.includeUnits ?? []).map((apiName) => {
+      const unit = catalog.unitByApiName.get(apiName);
+      if (displayLocale === "en-US") return String(unit?.enName ?? apiName).replace(/19$/u, "");
+      return unit?.zhName ?? apiName;
+    });
     const excludedUnitNames = (payload.query?.excludeUnits ?? []).map((apiName) => {
       const unit = catalog.unitByApiName.get(apiName);
       if (displayLocale === "en-US") return String(unit?.enName ?? apiName).replace(/19$/u, "");
@@ -6309,8 +6347,19 @@ async function handleRecommendRequestInternal(body, runtime, context = {}) {
     const topEmblems = (qualifiedPool.length ? qualifiedPool : summaryPool).slice(0, 3);
     if (tool === "emblem_rankings") {
       if (topEmblems.length) {
-        const scopeNote = excludedUnitNames.length
-          ? (displayLocale === "en-US" ? ` (excluding ${excludedUnitNames.join(", ")})` : `（已排除${excludedUnitNames.join("、")}）`)
+        const scopeParts = [];
+        if (includedUnitNames.length) {
+          scopeParts.push(displayLocale === "en-US"
+            ? `with ${includedUnitNames.join(", ")}`
+            : `必含${includedUnitNames.join("、")}`);
+        }
+        if (excludedUnitNames.length) {
+          scopeParts.push(displayLocale === "en-US"
+            ? `excluding ${excludedUnitNames.join(", ")}`
+            : `已排除${excludedUnitNames.join("、")}`);
+        }
+        const scopeNote = scopeParts.length
+          ? (displayLocale === "en-US" ? ` (${scopeParts.join("; ")})` : `（${scopeParts.join("，")}）`)
           : "";
         const heading = displayLocale === "en-US"
           ? `${craftableRows.length ? "Top craftable emblems" : "Top emblems"}${scopeNote}:`
@@ -7608,20 +7657,8 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
           { entityDetails: loaded.entityDetails, itemDetails: await emblemItemDetails(runtime, seasonContext, loaded.entityDetails) }),
           updatedAt: result.updatedAt }
         : result;
-      const emblemUnitFilter = !carriers && Number(seasonContext?.season) === 19
-        ? (() => {
-          const unit = loaded.catalog.unitByApiName.get(SET19_EMBLEM_EXCLUDE_UNIT);
-          const asset = ASSET_RESOLVER.resolveUnit(SET19_EMBLEM_EXCLUDE_UNIT);
-          return {
-            apiName: SET19_EMBLEM_EXCLUDE_UNIT,
-            name: unit?.zhName ?? "史密奇",
-            enName: unit?.enName ? String(unit.enName).replace(/19$/u, "") : "Smeech",
-            iconUrl: asset.iconUrl,
-            fallbackIconUrl: asset.fallbackIconUrl ?? null
-          };
-        })()
-        : null;
-      return { ...publicResult, ...(!carriers ? { emblemUnitFilter } : {}),
+      const emblemUnitFilter = buildSet19EmblemUnitFilter(seasonContext, loaded.catalog);
+      return { ...publicResult, ...(emblemUnitFilter ? { emblemUnitFilter } : {}),
         scope: { seasonContextId: seasonContext.id, patch: query.patch, queue: query.queue },
         seasonContext: runtime.seasonContextService.publicRecord(seasonContext), locale: request.locale };
     };
@@ -7768,6 +7805,10 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
       const lockedItems = [...new Set((input.lockedItems ?? []).map(String))];
       const excludedItems = [...new Set((input.excludedItems ?? []).map(String))];
       const itemCategories = [...new Set((input.itemCategories ?? []).map(String))];
+      const { includeUnits, excludeUnits } = normalizeUnitScopeFilter(input, {
+        catalog: loaded.catalog,
+        forbiddenUnits: unitApiName ? [unitApiName] : []
+      });
       const performanceItem = String(input.performanceItem ?? "").trim() || null;
       const requestedPrimaryMetric = String(input.primaryMetric ?? "top4Rate");
       const primaryMetric = ["top4Rate", "winRate", "avgPlacement", "games"]
@@ -7792,6 +7833,8 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
         unit: unitApiName,
         unitAlias: unitApiName,
         traitFilters: [...(input.traitFilters ?? [])],
+        includeUnits,
+        excludeUnits,
         ownedItems: lockedItems,
         lockedItems,
         excludedItems,
@@ -7985,6 +8028,7 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
       toolContext.signal?.throwIfAborted?.();
       const loaded = await resources();
       const itemApiName = String(input.item ?? "").trim();
+      const { includeUnits, excludeUnits } = normalizeUnitScopeFilter(input, { catalog: loaded.catalog });
       const result = await runtime.recommendForInputImpl(`${itemApiName}适合谁`, {
         catalog: loaded.catalog,
         metaTFTClient: runtime.metaTFTClient,
@@ -8011,6 +8055,8 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
           minSamples: input.minSamples,
           limit: input.limit,
           sort: input.sort,
+          includeUnits,
+          excludeUnits,
           parser: { intentExplicit: true }
         },
         semanticShadow: false,
@@ -8023,8 +8069,13 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
       const serialized = serializeRecommendation(result, loaded.catalog, {
         entityDetails: loaded.entityDetails
       });
+      const itemRecord = loaded.catalog.itemByApiName.get(itemApiName);
+      const emblemUnitFilter = itemRecord?.category === "emblem"
+        ? buildSet19EmblemUnitFilter(seasonContext, loaded.catalog)
+        : null;
       return {
         ...serialized,
+        ...(emblemUnitFilter ? { emblemUnitFilter } : {}),
         updatedAt: serialized.source?.updatedAt
           ?? result.source?.updatedAt
           ?? result.cache?.query?.updatedAt

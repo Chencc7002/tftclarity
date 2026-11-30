@@ -164,6 +164,8 @@ export function createIntentEnvelope({ input = "", parsed = {}, query = {}, vali
       starLevel: unique(query?.starLevel).map(Number).filter(Number.isFinite),
       itemCount: finite(query?.itemCount),
       traitFilters: unique(query?.traitFilters).map(String),
+      includeUnits: unique(query?.includeUnits).map(String),
+      excludeUnits: unique(query?.excludeUnits).map(String),
       itemPolicy: query?.itemPolicy ?? null,
       itemCategories: unique(query?.itemCategories).map(String),
       lockedItems: unique(query?.lockedItems).map(String),

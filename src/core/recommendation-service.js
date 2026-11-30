@@ -23,6 +23,7 @@ import {
   planMetaTFTItemCarrierBuilds,
   planMetaTFTUnitBuilds
 } from "./query-planner.js";
+import { normalizeUnitScopeFilter } from "./unit-scope-filter.js";
 import {
   COMP_FILTER_SEMANTICS_VERSION,
   createAppliedCompConstraint,
@@ -238,6 +239,7 @@ function itemCarrierLimit(value) {
 
 function itemCarrierQuery(parsed, options = {}) {
   const preferences = { ...DEFAULT_QUERY_OPTIONS, ...(options.preferences ?? {}) };
+  const { includeUnits, excludeUnits } = normalizeUnitScopeFilter(parsed);
   return {
     seasonContextId: String(preferences.seasonContextId ?? "set17-live"),
     providerVersion: preferences.providerVersion ?? null,
@@ -255,6 +257,8 @@ function itemCarrierQuery(parsed, options = {}) {
     patch: String(parsed.patch ?? preferences.unitBuildPatch ?? preferences.patch ?? "current"),
     queue: String(parsed.queue ?? preferences.queue ?? "1100"),
     rankFilter: [...(parsed.rankFilter ?? preferences.rankFilter ?? [])],
+    includeUnits,
+    excludeUnits,
     minSamples: Math.max(0, Number(parsed.minSamples ?? options.itemCarrierMinSamples ?? 100)),
     limit: itemCarrierLimit(parsed.limit ?? options.itemCarrierLimit),
     buildLimit: ITEM_CARRIER_DEFAULT_BUILD_LIMIT,
@@ -2148,13 +2152,17 @@ async function recommendItemCarriersForInput(
             limit: params.limit,
             buildLimit: params.buildLimit,
             positiveOnly: params.positiveOnly,
-            sort: params.sort
+            sort: params.sort,
+            includeUnits: params.includeUnits ?? query.includeUnits ?? [],
+            excludeUnits: params.excludeUnits ?? query.excludeUnits ?? []
           };
           if (typeof options.metaTFTClient?.getItemCarrierBuilds !== "function") {
             throw new Error("item carrier rankings require getItemCarrierBuilds()");
           }
-          const pbeItemDetail = String(plannedQuery.queue).toUpperCase() === "PBE";
-          if (!pbeItemDetail && typeof options.compsClient?.getUnitItemsProcessed !== "function") {
+          const plan = planMetaTFTItemCarrierBuilds(plannedQuery);
+          const isPbe = String(plannedQuery.queue).toUpperCase() === "PBE";
+          const useItemDetailBaseline = plan.endpoint === "item_detail";
+          if (!useItemDetailBaseline && !isPbe && typeof options.compsClient?.getUnitItemsProcessed !== "function") {
             throw new Error("item carrier rankings require getUnitItemsProcessed()");
           }
           const baselineParams = {
@@ -2167,12 +2175,29 @@ async function recommendItemCarriersForInput(
               : {})
           };
           const buildResponse = await options.metaTFTClient.getItemCarrierBuilds(
-            planMetaTFTItemCarrierBuilds(plannedQuery),
+            plan,
             { timeoutMs: options.metaTFTTimeoutMs }
           );
-          const baselineResponse = pbeItemDetail
-            ? buildResponse
-            : await options.compsClient.getUnitItemsProcessed(baselineParams);
+          let baselineResponse;
+          if (useItemDetailBaseline) {
+            baselineResponse = buildResponse;
+          } else {
+            const processed = typeof options.compsClient?.getUnitItemsProcessed === "function"
+              ? await options.compsClient.getUnitItemsProcessed(baselineParams).catch((err) => {
+                if (!isPbe) throw err;
+                return { units: {} };
+              })
+              : { units: {} };
+            const hasUnits = Array.isArray(processed?.units)
+              ? processed.units.length > 0
+              : Object.keys(processed?.units ?? processed?.data?.units ?? processed?.results?.units ?? {}).length > 0;
+            baselineResponse = !hasUnits && isPbe
+              ? await options.metaTFTClient.getItemCarrierBuilds(
+                planMetaTFTItemCarrierBuilds({ ...plannedQuery, includeUnits: [], excludeUnits: [] }),
+                { timeoutMs: options.metaTFTTimeoutMs }
+              )
+              : processed;
+          }
           return {
             source: "metatft",
             updatedAt: baselineResponse?.updated
@@ -2227,13 +2252,18 @@ async function recommendItemCarriersForInput(
   if (!baselineResponse) throw new Error("item carrier rankings require unit baseline data");
 
   const result = aggregateItemCarrierRankings(buildResponse, baselineResponse, query, { catalog });
+  if (query.excludeUnits?.length) {
+    const excludedSet = new Set(query.excludeUnits);
+    result.carriers = (result.carriers ?? []).filter((carrier) => !excludedSet.has(carrier.unitApiName));
+  }
   result.parsed = parsed;
   result.validation = validation;
   result.rankedBuilds = [];
   result.warnings = warnings;
+  const carrierPlan = planMetaTFTItemCarrierBuilds(query);
   result.source = {
     provider: "MetaTFT",
-    endpoint: String(query.queue).toUpperCase() === "PBE"
+    endpoint: carrierPlan.endpoint === "item_detail"
       ? "tft-stat-api/item_detail"
       : "tft-explorer-api/unit_builds + tft-comps-api/unit_items_processed",
     patch: query.patch,
@@ -3443,6 +3473,8 @@ export async function recommendForInput(input, options = {}) {
             itemCount: params.itemCount,
             traitFilters: params.traitFilters,
             comp: params.comp,
+            includeUnits: params.includeUnits ?? validatedQuery.includeUnits ?? [],
+            excludeUnits: params.excludeUnits ?? validatedQuery.excludeUnits ?? [],
             itemPolicy: params.itemPolicy,
             itemCategories: params.itemCategories,
             lockedItems: params.lockedItems,

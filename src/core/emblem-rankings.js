@@ -2,51 +2,43 @@ import { normalizeItemRows } from "../data/metatft-response-adapter.js";
 import { calculatePlacementStats, isPlausiblePlacementStats } from "./stats-calculator.js";
 import { aggregateItemCarrierRankings } from "./item-carrier-ranking.js";
 import { planMetaTFTItemCarrierBuilds } from "./query-planner.js";
+import {
+  SET19_EMBLEM_EXCLUDE_UNIT,
+  appendUnitScopeExplorerParams,
+  normalizeUnitScopeFilter,
+  normalizeUnitScopeList,
+  unitScopeFilterParams
+} from "./unit-scope-filter.js";
 
 export const EMBLEM_RECIPE_BASES = ["craftable", "spatula", "pan", "all"];
-export const SET19_EMBLEM_EXCLUDE_UNIT = "DA_Smeech19";
+export { SET19_EMBLEM_EXCLUDE_UNIT };
 
 export function normalizeExcludeUnits(values, catalog = null) {
-  if (values == null) return [];
-  if (!Array.isArray(values)) throw new TypeError("excludeUnits must be an array");
-  const normalized = [...new Set(values.map((value) => String(value ?? "").trim()).filter(Boolean))].sort();
-  if (normalized.length > 3) throw new TypeError("excludeUnits supports at most 3 units");
-  if (catalog) {
-    for (const apiName of normalized) {
-      const unit = catalog.unitByApiName?.get?.(apiName);
-      if (!unit || unit.current === false) {
-        throw new TypeError(`Excluded unit is not in the current season catalog: ${apiName}`);
-      }
-    }
-  }
-  return normalized;
+  return normalizeUnitScopeList(values, { fieldName: "excludeUnits", catalog });
 }
 
 export function emblemExcludeUnitFilterParams(excludeUnits = []) {
-  return Object.fromEntries(excludeUnits.map((apiName, index) => [
-    `sf[0][and][${index}][unit_unique]`,
-    `!${apiName}-1`
-  ]));
+  return unitScopeFilterParams({ excludeUnits });
 }
 
 export function emblemExplorerUrl(query = {}) {
   const params = new URLSearchParams({ tab: "items", emblem_count: "1-any" });
   if (query.queue === "PBE") params.set("queue", "PBE");
-  for (const apiName of query.excludeUnits ?? []) {
-    params.append("unit_unique", `!${apiName}-1`);
-  }
+  appendUnitScopeExplorerParams(params, query);
   return `https://www.metatft.com/explorer?${params.toString()}`;
 }
 
 // Shared by Quick Task and ReAct. Retrieval scope is supplied by the server,
 // never copied from model arguments or historical evidence.
 export function scopedEmblemQuery(input = {}, preferences = {}) {
+  const { includeUnits, excludeUnits } = normalizeUnitScopeFilter(input);
   return { ...input, queue: String(preferences.queue ?? "1100"),
     patch: String(preferences.unitBuildPatch ?? preferences.patch ?? "current"),
     days: input.days ?? preferences.days ?? 3,
     rank: preferences.queue === "PBE" ? [] : [...(input.rank ?? preferences.rankFilter ?? [])],
     minSamples: input.minSamples ?? preferences.minSamples ?? 100,
-    excludeUnits: normalizeExcludeUnits(input.excludeUnits) };
+    includeUnits,
+    excludeUnits };
 }
 
 export function selectEmblemRankings(rows, query = {}) {
@@ -120,13 +112,13 @@ export async function queryEmblemRankings({ client, catalog, itemDetails, query,
       throw new TypeError("Only current obtainable emblems can be compared");
     }
   }
-  const excludeUnits = normalizeExcludeUnits(query.excludeUnits, catalog);
-  const effectiveQuery = { ...query, excludeUnits };
+  const { includeUnits, excludeUnits } = normalizeUnitScopeFilter(query, { catalog });
+  const effectiveQuery = { ...query, includeUnits, excludeUnits };
   const response = await client.getItems({
     queue: effectiveQuery.queue, patch: effectiveQuery.patch, days: String(effectiveQuery.days),
     rank: (effectiveQuery.rank ?? []).join(","), emblem_count: "1-any",
     formatnoarray: "true", compact: "true", permit_filter_adjustment: "false",
-    ...emblemExcludeUnitFilterParams(excludeUnits)
+    ...unitScopeFilterParams({ includeUnits, excludeUnits })
   });
   signal?.throwIfAborted();
   const ranked = rankEmblems(response, { catalog, itemDetails, minSamples: effectiveQuery.minSamples });
@@ -149,20 +141,33 @@ export async function queryEmblemCarriers({ client, compsClient, catalog, query,
   if (!item || item.category !== "emblem" || item.current === false || item.obtainable === false) {
     throw new TypeError("A current emblem is required");
   }
-  const excludeUnits = normalizeExcludeUnits(query.excludeUnits, catalog);
-  const carrierQuery = { ...query, excludeUnits, rankFilter: query.rank, minSamples: query.minSamples ?? 0, limit: 3,
+  const { includeUnits, excludeUnits } = normalizeUnitScopeFilter(query, { catalog });
+  const carrierQuery = { ...query, includeUnits, excludeUnits, rankFilter: query.rank, minSamples: query.minSamples ?? 0, limit: 3,
     buildLimit: 1, positiveOnly: false, sort: "games_first" };
   signal?.throwIfAborted();
   const plan = planMetaTFTItemCarrierBuilds(carrierQuery);
   const buildsRequest = client.getItemCarrierBuilds(plan);
+  const isPbe = String(query.queue ?? "").toUpperCase() === "PBE";
   const baselineRequest = plan.endpoint === "item_detail"
     ? buildsRequest
-    : typeof compsClient?.getUnitItemsProcessed === "function"
-      ? compsClient.getUnitItemsProcessed({
-        queue: query.queue, patch: query.patch,
-        days: query.days, rank: (query.rank ?? []).join(","), permit_filter_adjustment: "false"
-      }).catch(() => ({ units: {} }))
-      : Promise.resolve({ units: {} });
+    : (async () => {
+      if (typeof compsClient?.getUnitItemsProcessed === "function") {
+        const processed = await compsClient.getUnitItemsProcessed({
+          queue: query.queue, patch: query.patch,
+          days: query.days, rank: (query.rank ?? []).join(","), permit_filter_adjustment: "false"
+        }).catch(() => ({ units: {} }));
+        const hasUnits = Array.isArray(processed?.units)
+          ? processed.units.length > 0
+          : Object.keys(processed?.units ?? processed?.data?.units ?? processed?.results?.units ?? {}).length > 0;
+        if (hasUnits || !isPbe) return processed;
+      }
+      if (isPbe) {
+        return client.getItemCarrierBuilds(
+          planMetaTFTItemCarrierBuilds({ ...carrierQuery, includeUnits: [], excludeUnits: [] })
+        ).catch(() => ({ units: {} }));
+      }
+      return { units: {} };
+    })();
   const [builds, baseline] = await Promise.all([buildsRequest, baselineRequest]);
   signal?.throwIfAborted();
   const result = aggregateItemCarrierRankings(builds, baseline, carrierQuery, { catalog });
@@ -172,7 +177,7 @@ export async function queryEmblemCarriers({ client, compsClient, catalog, query,
     .map(carrier => ({ ...carrier,
       unit: { apiName: carrier.unitApiName, name: catalog.unitByApiName.get(carrier.unitApiName)?.zhName ?? carrier.unitApiName,
         enName: catalog.unitByApiName.get(carrier.unitApiName)?.enName } }));
-  return { ok: true, type: "emblem_carriers", item: query.item, query: { ...query, excludeUnits, positiveOnly: false, sort: "games_first" },
+  return { ok: true, type: "emblem_carriers", item: query.item, query: { ...query, includeUnits, excludeUnits, positiveOnly: false, sort: "games_first" },
     carriers,
     updatedAt: new Date().toISOString(), source: { provider: "MetaTFT", endpoint: plan.endpoint === "item_detail"
       ? "tft-stat-api/item_detail" : "tft-explorer-api/unit_builds + tft-comps-api/unit_items_processed" } };

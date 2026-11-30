@@ -3,6 +3,7 @@ import { hydrateInlineEntityIcons } from "./inline-entity-icons.js";
 import { attachChampionPicker } from "./champion-picker.js";
 import { AppShell, TitleBar } from "./app-shell.js";
 import { mountEmblemRankings } from "./emblem-rankings.js";
+import { mountUnitScopeFilter } from "./unit-scope-filter.js";
 import { Composer, ConversationPane } from "./conversation-pane.js";
 import { composeQuotedInput, createSelectionQuote } from "./selection-quote.js";
 import { CompRankingResult, ItemRankingResult, RecommendationResult, ResultPane } from "./result-pane.js";
@@ -3139,7 +3140,12 @@ async function toggleItemRankingMode(data, enableMixed) {
     : itemCategoryQueryValue(state.itemRankingCategoryBeforeMixed);
   const champion = data.query.unitName ?? data.unit?.name ?? data.query.unit;
   const task = QUICK_TASKS.find((entry) => entry.id === "item-performance");
-  const values = { champion, itemCategory: category };
+  const values = {
+    champion,
+    itemCategory: category,
+    ...(data.query?.includeUnits?.length ? { includeUnits: data.query.includeUnits } : {}),
+    ...(data.query?.excludeUnits?.length ? { excludeUnits: data.query.excludeUnits } : {})
+  };
   const query = t(task.queryTemplateKey, values);
   queryInput.value = query;
   await requestRecommendation(false, t(enableMixed ? "enableMixedRankingDisplay" : "disableMixedRankingDisplay", { unit: champion }), {
@@ -3401,7 +3407,154 @@ function rerenderLocalizedState() {
   else setStatus(state.statusText ?? t("statusReady"), state.statusState ?? "ready");
 }
 
+const unitScopeCatalogCache = new Map();
+const unitScopeCatalogPending = new Map();
+
+async function loadUnitScopeCatalog(seasonContextId, locale) {
+  const effectiveSeason = seasonContextId ?? state.seasonContextId ?? "";
+  const effectiveLocale = locale ?? getLocale();
+  const cacheKey = `${effectiveSeason}:${effectiveLocale}`;
+  if (unitScopeCatalogCache.has(cacheKey)) return unitScopeCatalogCache.get(cacheKey);
+  if (unitScopeCatalogPending.has(cacheKey)) return unitScopeCatalogPending.get(cacheKey);
+  const promise = (async () => {
+    const params = new URLSearchParams({
+      type: "unit",
+      limit: "200",
+      locale: effectiveLocale
+    });
+    if (effectiveSeason) params.set("seasonContextId", effectiveSeason);
+    const response = await fetch(`/api/entity-catalog?${params.toString()}`);
+    const payload = await response.json();
+    if (!response.ok || !payload.ok || !Array.isArray(payload.items)) {
+      throw new Error(payload.error ?? "unit_catalog_failed");
+    }
+    unitScopeCatalogCache.set(cacheKey, payload.items);
+    return payload.items;
+  })().finally(() => {
+    unitScopeCatalogPending.delete(cacheKey);
+  });
+  unitScopeCatalogPending.set(cacheKey, promise);
+  return promise;
+}
+
+function unitScopeFilterArgs(scope = {}) {
+  return {
+    ...(scope.includeUnits?.length ? { includeUnits: scope.includeUnits } : {}),
+    ...(scope.excludeUnits?.length ? { excludeUnits: scope.excludeUnits } : {})
+  };
+}
+
+async function applyUnitScopeQuickRequery({
+  data,
+  root,
+  responseId,
+  input,
+  taskDescriptor,
+  args,
+  preferences,
+  allowedTypes,
+  renderNext
+}) {
+  const response = await fetch("/api/recommend", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      input,
+      locale: data.locale ?? getLocale(),
+      seasonContextId: data.seasonContext?.id ?? state.seasonContextId,
+      conversationId: state.conversationId,
+      startNewTask: true,
+      preferences,
+      quickTask: structuredQuickTask(taskDescriptor, args)
+    })
+  });
+  const next = await response.json();
+  if (!root.isConnected || responseId !== state.currentResponseId) return;
+  if (!response.ok || !next.ok || (allowedTypes && !allowedTypes.includes(next.type))) {
+    throw new Error(next.error ?? "unit_scope_requery_failed");
+  }
+  state.lastResult = next;
+  state.resultView = { type: "result", data: next };
+  const record = state.responsesById.get(state.currentResponseId);
+  if (record) {
+    record.data = next;
+    rerenderAssistantRecord(record);
+  }
+  renderNext(next);
+}
+
+function mountResultUnitScopeFilter({
+  root,
+  data,
+  forbiddenUnitApiName = null,
+  presetExcludeUnit = null,
+  initialOpen = false,
+  onChange
+}) {
+  if (!root) return;
+  const seasonContextId = data.seasonContext?.id ?? state.seasonContextId;
+  const locale = data.locale ?? getLocale();
+  mountUnitScopeFilter({
+    root,
+    includeUnits: data.query?.includeUnits ?? [],
+    excludeUnits: data.query?.excludeUnits ?? [],
+    includeUnitNames: data.query?.includeUnitNames ?? [],
+    excludeUnitNames: data.query?.excludeUnitNames ?? [],
+    presetExcludeUnit,
+    forbiddenUnitApiName,
+    loadUnits: () => loadUnitScopeCatalog(seasonContextId, locale),
+    onChange,
+    t,
+    escapeHtml,
+    assetThumb,
+    localizedName,
+    initialOpen
+  });
+}
+
 function renderItemRankings(data) {
+  const viewOptions = arguments[1] ?? {};
+  const responseId = typeof state !== "undefined" ? state.currentResponseId : null;
+  const unitApiName = data.unit?.apiName ?? data.query?.unit ?? null;
+  const canFilterByUnits = Boolean(unitApiName) && !data.itemPerformance && typeof mountResultUnitScopeFilter === "function";
+  const attachUnitScope = () => {
+    if (!canFilterByUnits) return;
+    const scopeRoot = resultContentEl.querySelector("[data-unit-scope-root]");
+    if (!scopeRoot) return;
+    mountResultUnitScopeFilter({
+      root: scopeRoot,
+      data,
+      forbiddenUnitApiName: unitApiName,
+      initialOpen: Boolean(viewOptions.unitFilterOpen),
+      onChange: async (nextScope, filterState = {}) => {
+        const categories = data.query?.itemCategories ?? [];
+        const mixed = itemRankingIsMixed(data);
+        const category = mixed
+          ? MIXED_ITEM_CATEGORY_QUERY_VALUE
+          : itemCategoryQueryValue(categories[0] ?? (data.type === "unit_emblem_rankings" ? "emblem" : "ordinary_completed"));
+        await applyUnitScopeQuickRequery({
+          data,
+          root: scopeRoot,
+          responseId,
+          input: `查询${data.query?.unitName ?? data.unit?.name ?? unitApiName}的${category}单装备排行`,
+          taskDescriptor: { id: "item-performance", operation: "unit_item_rankings" },
+          args: {
+            champion: unitApiName,
+            itemCategory: category,
+            ...unitScopeFilterArgs(nextScope)
+          },
+          preferences: {
+            days: data.query?.days ?? state.days,
+            rankFilter: data.query?.rankFilter ?? state.rankFilter,
+            minSamples: data.query?.minSamples ?? state.minSamples,
+            itemPolicy: data.query?.itemPolicy ?? state.itemPolicy
+          },
+          allowedTypes: ["unit_item_rankings", "unit_emblem_rankings"],
+          renderNext: (next) => renderItemRankings(next, { unitFilterOpen: Boolean(filterState.pickerOpen) })
+        });
+      }
+    });
+  };
   if (data.itemPerformance) {
     const performance = data.itemPerformance;
     const target = performance.item;
@@ -3422,7 +3575,8 @@ function renderItemRankings(data) {
   }
   const rankings = data.itemRankings ?? [];
   if (!rankings.length) {
-    setResponseHtml(`${resultHeader(t("itemRanking"), data.answer?.summary ?? data.text ?? t("noResult"), t("noResult"))}${conditionPanel(data)}${sourceAndRisk(data)}`);
+    setResponseHtml(`${resultHeader(t("itemRanking"), data.answer?.summary ?? data.text ?? t("noResult"), t("noResult"))}${canFilterByUnits ? '<div data-unit-scope-root></div>' : ""}${conditionPanel(data)}${sourceAndRisk(data)}`);
+    attachUnitScope();
     return;
   }
   if (!itemRankingIsMixed(data) && data.query?.itemCategories?.length === 1) {
@@ -3430,6 +3584,7 @@ function renderItemRankings(data) {
   }
   setResponseHtml(`
     ${resultHeader(t("itemRanking"), structuredQueryScope(data), t("itemRanking"))}
+    ${canFilterByUnits ? '<div data-unit-scope-root></div>' : ""}
     ${itemRankingModeControl(data)}
     <div class="item-ranking-list">
       ${rankings.slice(0, itemRankingDisplayLimit(data)).map((item, index) => `
@@ -3457,57 +3612,51 @@ function renderItemRankings(data) {
     ${conditionPanel(data)}
     ${sourceAndRisk(data)}
   `);
+  attachUnitScope();
 }
 
 function renderEmblemRankings(data, viewOptions = {}) {
   setResponseHtml('<div data-emblem-root></div>');
   const root = resultContentEl.querySelector("[data-emblem-root]");
   const responseId = state.currentResponseId;
+  const seasonContextId = data.seasonContext?.id ?? state.seasonContextId;
+  const locale = data.locale ?? getLocale();
   mountEmblemRankings({ root, data,
     t, escapeHtml, itemPill, assetThumb, localizedName,
     initialBase: viewOptions.base ?? null,
     initialSort: viewOptions.sort ?? null,
-    onToggleExcludeUnit: async (excludeUnits, currentView = {}) => {
-      const response = await fetch("/api/recommend", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          input: t("quickTaskEmblemsPrompt"),
-          locale: data.locale ?? getLocale(),
-          seasonContextId: data.seasonContext?.id ?? state.seasonContextId,
-          conversationId: state.conversationId,
-          startNewTask: true,
-          preferences: { days: data.query?.days ?? state.days, rankFilter: data.query?.rank ?? state.rankFilter, minSamples: data.query?.minSamples ?? state.minSamples },
-          quickTask: structuredQuickTask(
-            { id: "emblem-rankings", operation: "emblem_rankings" },
-            excludeUnits.length ? { excludeUnits } : {}
-          )
-        })
+    initialUnitFilterOpen: Boolean(viewOptions.unitFilterOpen),
+    loadUnits: () => loadUnitScopeCatalog(seasonContextId, locale),
+    onChangeUnitScope: async (nextScope, currentView = {}) => {
+      await applyUnitScopeQuickRequery({
+        data,
+        root,
+        responseId,
+        input: t("quickTaskEmblemsPrompt"),
+        taskDescriptor: { id: "emblem-rankings", operation: "emblem_rankings" },
+        args: {
+          ...unitScopeFilterArgs(nextScope),
+          ...(data.query?.apiNames?.length ? { apiNames: data.query.apiNames } : {})
+        },
+        preferences: {
+          days: data.query?.days ?? state.days,
+          rankFilter: data.query?.rank ?? state.rankFilter,
+          minSamples: data.query?.minSamples ?? state.minSamples
+        },
+        allowedTypes: ["emblem_rankings"],
+        renderNext: (next) => renderEmblemRankings(next, currentView)
       });
-      const next = await response.json();
-      if (!root.isConnected || responseId !== state.currentResponseId) return;
-      if (!response.ok || !next.ok || next.type !== "emblem_rankings") {
-        throw new Error(next.error ?? "emblem_rankings_failed");
-      }
-      state.lastResult = next;
-      state.resultView = { type: "result", data: next };
-      const record = state.responsesById.get(state.currentResponseId);
-      if (record) {
-        record.data = next;
-        rerenderAssistantRecord(record);
-      }
-      renderEmblemRankings(next, currentView);
     },
     loadCarriers: async item => {
-      const excludeUnits = data.query?.excludeUnits ?? [];
+      const scopeArgs = unitScopeFilterArgs(data.query ?? {});
       const response = await fetch("/api/recommend", { method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ input: t("emblemCommonCarriers"), locale: data.locale,
-          seasonContextId: data.seasonContext?.id ?? state.seasonContextId,
+          seasonContextId,
           conversationId: `emblem-detail-${crypto.randomUUID()}`, startNewTask: true,
           preferences: { days: data.query.days, rankFilter: data.query.rank, minSamples: data.query.minSamples },
           quickTask: structuredQuickTask(
             { id: "emblem-carriers", operation: "emblem_carriers" },
-            excludeUnits.length ? { item, excludeUnits } : { item }
+            { item, ...scopeArgs }
           ) }) });
       const value = await response.json();
       if (!response.ok || !value.ok || value.type !== "emblem_carriers") throw new Error(value.error ?? "emblem_carriers_failed");
@@ -3516,9 +3665,13 @@ function renderEmblemRankings(data, viewOptions = {}) {
 }
 
 function renderItemCarrierRankings(data) {
+  const viewOptions = arguments[1] ?? {};
+  const responseId = state.currentResponseId;
   const carriers = data.carriers ?? [];
-  const title = t(data.query?.positiveOnly === false ? "emblemCommonCarriers" : "itemCarriers");
-  const emptyText = t(data.query?.positiveOnly === false ? "emblemNoCarriers" : "noPositiveCarriers");
+  const isEmblemCarrier = data.query?.positiveOnly === false;
+  const title = t(isEmblemCarrier ? "emblemCommonCarriers" : "itemCarriers");
+  const emptyText = t(isEmblemCarrier ? "emblemNoCarriers" : "noPositiveCarriers");
+  const itemApiName = data.item?.apiName ?? data.query?.item ?? null;
   const itemLabel = localizedName(data.item, data.query?.itemName ?? t("item"));
   const detail = data.itemDetail ?? null;
   const detailFacts = detail?.facts ?? {};
@@ -3532,17 +3685,87 @@ function renderItemCarrierRankings(data) {
     <strong class="detail-label">${escapeHtml(t("effectAndStats"))}</strong>
     <div class="detail-effect">${escapeHtml(detailFacts.effect ?? detailFacts.description ?? t("missingOfficialItemDetails")).replace(/\n/g, "<br>")}</div>
   </article>` : "";
+  const attachUnitScope = () => {
+    if (!itemApiName) return;
+    const scopeRoot = resultContentEl.querySelector("[data-unit-scope-root]");
+    if (!scopeRoot) return;
+    mountResultUnitScopeFilter({
+      root: scopeRoot,
+      data,
+      presetExcludeUnit: data.emblemUnitFilter ?? null,
+      initialOpen: Boolean(viewOptions.unitFilterOpen),
+      onChange: async (nextScope, filterState = {}) => {
+        const taskDescriptor = isEmblemCarrier
+          ? { id: "emblem-carriers", operation: "emblem_carriers" }
+          : { id: "item-carriers", operation: "item_carrier_rankings" };
+        await applyUnitScopeQuickRequery({
+          data,
+          root: scopeRoot,
+          responseId,
+          input: isEmblemCarrier ? `查询${itemLabel}的常见携带英雄` : `${itemLabel}最适合哪些英雄携带`,
+          taskDescriptor,
+          args: { item: itemApiName, ...unitScopeFilterArgs(nextScope) },
+          preferences: {
+            days: data.query?.days ?? state.days,
+            rankFilter: data.query?.rank ?? data.query?.rankFilter ?? state.rankFilter,
+            minSamples: data.query?.minSamples ?? state.minSamples
+          },
+          allowedTypes: ["item_carrier_rankings", "emblem_carriers"],
+          renderNext: (next) => {
+            const normalized = next.type === "emblem_carriers"
+              ? {
+                ...next,
+                type: "item_carrier_rankings",
+                item: data.item,
+                itemDetail: data.itemDetail ?? null,
+                query: { ...(next.query ?? {}), itemName: itemLabel, positiveOnly: false },
+                carriers: (next.carriers ?? []).map((carrier) => ({
+                  ...carrier,
+                  stats: {
+                    top4: Number(((carrier.stats?.top4Rate ?? 0) * 100).toFixed(1)),
+                    win: Number(((carrier.stats?.winRate ?? 0) * 100).toFixed(1)),
+                    avg: Number((carrier.stats?.avgPlacement ?? 0).toFixed(2)),
+                    games: carrier.stats?.games ?? 0
+                  },
+                  builds: (carrier.builds ?? []).map((build) => ({
+                    items: build.displayItems ?? build.items ?? [],
+                    stats: {
+                      top4: Number(((build.stats?.top4Rate ?? 0) * 100).toFixed(1)),
+                      win: Number(((build.stats?.winRate ?? 0) * 100).toFixed(1)),
+                      avg: Number((build.stats?.avgPlacement ?? 0).toFixed(2)),
+                      games: build.stats?.games ?? 0
+                    }
+                  }))
+                }))
+              }
+              : { ...next, itemDetail: next.itemDetail ?? data.itemDetail ?? null };
+            state.lastResult = normalized;
+            state.resultView = { type: "result", data: normalized };
+            const record = state.responsesById.get(state.currentResponseId);
+            if (record) {
+              record.data = normalized;
+              rerenderAssistantRecord(record);
+            }
+            renderItemCarrierRankings(normalized, { unitFilterOpen: Boolean(filterState.pickerOpen) });
+          }
+        });
+      }
+    });
+  };
   if (!carriers.length) {
     setResponseHtml(`
       ${resultHeader(title, structuredQueryScope(data), t("noResult"))}
+      ${itemApiName ? '<div data-unit-scope-root></div>' : ""}
       ${detailHtml}
       <div class="empty-state"><div class="state-orbit" aria-hidden="true">✦</div><strong>${escapeHtml(data.text ?? emptyText)}</strong></div>
       ${conditionPanel(data)}${sourceAndRisk(data)}
     `);
+    attachUnitScope();
     return;
   }
   setResponseHtml(`
     ${resultHeader(title, structuredQueryScope(data), itemLabel)}
+    ${itemApiName ? '<div data-unit-scope-root></div>' : ""}
     ${detailHtml}
     <div class="carrier-ranking-list">
       ${carriers.map((carrier, index) => `
@@ -3550,7 +3773,7 @@ function renderItemCarrierRankings(data) {
           <div class="carrier-ranking-head">
             <div class="carrier-unit">
               ${assetThumb(carrier.unit?.iconUrl, localizedName(carrier.unit), "equipment-unit-icon")}
-              <div><strong>${index + 1}. ${escapeHtml(localizedName(carrier.unit))}</strong><small>${data.query?.positiveOnly === false ? escapeHtml(t("emblemByGames")) : t("positivePlacementUplift", { value: formatNumber(carrier.placementUplift, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) })}</small></div>
+              <div><strong>${index + 1}. ${escapeHtml(localizedName(carrier.unit))}</strong><small>${isEmblemCarrier ? escapeHtml(t("emblemByGames")) : t("positivePlacementUplift", { value: formatNumber(carrier.placementUplift, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) })}</small></div>
             </div>
             ${data.item ? assetThumb(data.item.iconUrl, itemLabel, "tiny-item-icon") : ""}
           </div>
@@ -3574,6 +3797,7 @@ function renderItemCarrierRankings(data) {
     </div>
     ${conditionPanel(data)}${sourceAndRisk(data)}
   `);
+  attachUnitScope();
 }
 
 function recommendationCard(data, card, index) {
@@ -3818,8 +4042,61 @@ function updateExtraBuildsPanelDom(panelId) {
   }
 }
 
-function renderRecommendationResult(data) {
+function renderRecommendationResult(data, viewOptions = {}) {
   state.extraBuildsPanels.clear();
+  const responseId = state.currentResponseId;
+  const unitApiName = data.unit?.apiName ?? data.query?.unit ?? null;
+  const unitLabel = localizedName(data.unit, data.query?.unitName ?? unitApiName ?? "");
+  const canFilterByUnits = Boolean(unitApiName) && !data.clarification?.needsClarification;
+  const attachUnitScope = () => {
+    if (!canFilterByUnits) return;
+    const scopeRoot = resultContentEl.querySelector("[data-unit-scope-root]");
+    if (!scopeRoot) return;
+    mountResultUnitScopeFilter({
+      root: scopeRoot,
+      data,
+      forbiddenUnitApiName: unitApiName,
+      initialOpen: Boolean(viewOptions.unitFilterOpen),
+      onChange: async (nextScope, filterState = {}) => {
+        const locked = data.query?.lockedItems ?? data.query?.ownedItems ?? [];
+        const compared = data.query?.comparisonItems ?? [];
+        let taskDescriptor = { id: "unit-build", operation: "unit_build_rankings" };
+        let args = { champion: unitApiName, ...unitScopeFilterArgs(nextScope) };
+        let input = `查询${unitLabel}的当前版本最稳三件装备`;
+        if (compared.length >= 2) {
+          taskDescriptor = { id: "item-comparison", operation: "unit_item_comparison" };
+          args = { champion: unitApiName, item1: compared[0], item2: compared[1], ...unitScopeFilterArgs(nextScope) };
+          input = `比较${unitLabel}使用${compared[0]}和${compared[1]}时的表现`;
+        } else if (locked.length >= 1) {
+          taskDescriptor = { id: "unit-build-completion", operation: "unit_build_completion" };
+          args = {
+            champion: unitApiName,
+            item1: locked[0],
+            ...(locked[1] ? { item2: locked[1] } : {}),
+            ...unitScopeFilterArgs(nextScope)
+          };
+          input = `查询${unitLabel}已携带指定装备时的推荐出装`;
+        }
+        await applyUnitScopeQuickRequery({
+          data,
+          root: scopeRoot,
+          responseId,
+          input,
+          taskDescriptor,
+          args,
+          preferences: {
+            days: data.query?.days ?? state.days,
+            rankFilter: data.query?.rankFilter ?? state.rankFilter,
+            minSamples: data.query?.minSamples ?? state.minSamples,
+            itemPolicy: data.query?.itemPolicy ?? state.itemPolicy,
+            sort: data.query?.sort ?? state.sort
+          },
+          allowedTypes: ["unit_build_rankings", "unit_build_completion", "unit_best_3_items", "unit_item_comparison"],
+          renderNext: (next) => renderRecommendationResult(next, { unitFilterOpen: Boolean(filterState.pickerOpen) })
+        });
+      }
+    });
+  };
   if (data.clarification?.needsClarification) {
     setResponseHtml(`${resultHeader(t("clarification"), data.clarification.question, t("clarification"))}<div class="clarification-state"><div class="state-orbit" aria-hidden="true">?</div><strong>${escapeHtml(data.clarification.question)}</strong>${renderEntityCandidates(data.clarification.entityCandidates ?? [], state.currentResponseId)}${renderSuggestionButtons(data.clarification.suggestions ?? [], state.currentResponseId)}</div>${data.query ? conditionPanel(data) : ""}${data.source ? sourceAndRisk(data) : ""}`);
     return;
@@ -3830,7 +4107,8 @@ function renderRecommendationResult(data) {
       setResponseHtml(`${resultHeader(t("recommendation"), narrative, t("recommendation"))}${data.query ? conditionPanel(data) : ""}${data.source ? sourceAndRisk(data) : ""}`);
       return;
     }
-    setResponseHtml(`${resultHeader(t("noResult"), data.text ?? t("noResult"), t("noResult"))}<div class="empty-state"><div class="state-orbit" aria-hidden="true">✦</div><strong>${escapeHtml(data.text ?? t("noResult"))}</strong>${data.query ? `<div class="summary">${summaryLines(data)}</div>` : ""}</div>${data.query ? conditionPanel(data) : ""}${data.source ? sourceAndRisk(data) : ""}`);
+    setResponseHtml(`${resultHeader(t("noResult"), data.text ?? t("noResult"), t("noResult"))}${canFilterByUnits ? '<div data-unit-scope-root></div>' : ""}<div class="empty-state"><div class="state-orbit" aria-hidden="true">✦</div><strong>${escapeHtml(data.text ?? t("noResult"))}</strong>${data.query ? `<div class="summary">${summaryLines(data)}</div>` : ""}</div>${data.query ? conditionPanel(data) : ""}${data.source ? sourceAndRisk(data) : ""}`);
+    attachUnitScope();
     return;
   }
   const locked = data.lockedItems?.length ? data.lockedItems.map((item) => localizedName(item)).join(" + ") : t("none");
@@ -3840,6 +4118,7 @@ function renderRecommendationResult(data) {
   const extraBuildsHtml = renderExtraBuildsSection(data.extraBuilds ?? [], "rec-extra-builds");
   const interpretation = generatedConclusionCard(data);
   setResponseHtml(`<div class="equipment-results">${recommendationOverview(data)}
+    ${canFilterByUnits ? '<div data-unit-scope-root></div>' : ""}
     ${data.lockedItems?.length ? `<div class="locked-line">${t("carried")}：${escapeHtml(locked)}</div>` : ""}
     ${commonCore ? `<details class="equipment-core"><summary><span>${t("frequentCore")}</span><span class="equipment-core-items">${commonCore}</span></summary><p>${t("coreFrequencyRule", { count: coreSummary.recommendationCount, required: coreSummary.requiredAppearances })}</p></details>` : ""}
     ${recommendationCard(data, best, 0)}
@@ -3848,6 +4127,7 @@ function renderRecommendationResult(data) {
     ${interpretation ? `<details class="equipment-detail"><summary>${t("dataInterpretation")}</summary>${interpretation}</details>` : ""}
     ${Object.keys(data.query?.constraints ?? {}).length ? `<details class="equipment-detail"><summary>${t("conditions")}</summary>${conditionPanel(data)}</details>` : ""}
     ${sourceAndRisk(data)}</div>`);
+  attachUnitScope();
 }
 
 function safeKnowledgeSourceUrl(value, timestampStart = null) {

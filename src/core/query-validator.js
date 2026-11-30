@@ -57,6 +57,24 @@ export function validateQueryContext(query, options = {}) {
     }
   }
 
+  const includeUnits = query.includeUnits ?? [];
+  const excludeUnits = query.excludeUnits ?? [];
+  if (includeUnits.length > 3) errors.push("阵容必含棋子最多支持 3 个");
+  if (excludeUnits.length > 3) errors.push("阵容排除棋子最多支持 3 个");
+  for (const apiName of [...new Set([...includeUnits, ...excludeUnits])]) {
+    const unit = catalog.unitByApiName.get(apiName);
+    if (!unit || unit.current === false) {
+      errors.push(`筛选棋子 ${apiName} 不在当前赛季棋子目录中`);
+    }
+    if (query.unit && apiName === query.unit) {
+      errors.push("筛选棋子不能与当前查询的目标英雄相同");
+    }
+  }
+  const overlappingUnits = includeUnits.filter((apiName) => excludeUnits.includes(apiName));
+  if (overlappingUnits.length > 0) {
+    errors.push(`棋子不能同时设为必含和排除：${overlappingUnits.join(",")}`);
+  }
+
   const lockedItems = query.lockedItems ?? query.ownedItems ?? [];
   const comparisonItems = query.comparisonItems ?? query.comparison?.itemApiNames ?? [];
   const referencedItems = [...new Set([

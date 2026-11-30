@@ -58,6 +58,8 @@ function unitBuildQuery(envelope) {
       itemCount: constraints.itemCount,
       traitFilters: constraints.traitFilters,
       comp: constraints.comp,
+      ...(constraints.includeUnits?.length ? { includeUnits: constraints.includeUnits } : {}),
+      ...(constraints.excludeUnits?.length ? { excludeUnits: constraints.excludeUnits } : {}),
       itemPolicy: constraints.itemPolicy,
       itemCategories: constraints.itemCategories,
       lockedItems: constraints.lockedItems,
@@ -132,7 +134,9 @@ function itemCarrierQuery(envelope) {
       limit: constraints.limit,
       buildLimit: constraints.buildLimit,
       positiveOnly: constraints.positiveOnly,
-      sort: constraints.sort
+      sort: constraints.sort,
+      ...(constraints.includeUnits?.length ? { includeUnits: constraints.includeUnits } : {}),
+      ...(constraints.excludeUnits?.length ? { excludeUnits: constraints.excludeUnits } : {})
     }),
     required: true
   };

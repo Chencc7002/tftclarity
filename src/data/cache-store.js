@@ -131,6 +131,10 @@ export function makeQueryCacheKey(query) {
     primary_metric: query.primaryMetric ?? query.primary_metric ?? null,
     comp: query.comp?.status === "applied" ? query.comp.value?.id ?? "invalid" : "none",
     comp_semantics: query.comp?.semanticsVersion ?? query.comp?.value?.semanticsVersion ?? "none",
+    ...(sortStrings(query.includeUnits ?? query.include_units).length
+      ? { include_units: sortStrings(query.includeUnits ?? query.include_units) } : {}),
+    ...(sortStrings(query.excludeUnits ?? query.exclude_units).length
+      ? { exclude_units: sortStrings(query.excludeUnits ?? query.exclude_units) } : {}),
     owned_items: sortStrings(query.ownedItems ?? query.owned_items),
     excluded_items: sortStrings(query.excludedItems ?? query.excluded_items),
     item_policy: query.itemPolicy ?? query.item_policy ?? null,
