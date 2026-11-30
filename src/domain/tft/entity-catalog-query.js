@@ -1,4 +1,5 @@
 import { normalizeAlias } from "../../core/normalizer.js";
+import { akaliAliases, akaliForm } from "../../react/entity-confirmation.js";
 import { applyEntityNameCandidates, normalizeEntityNameResolutionMode } from "./entity-name-candidates.js";
 
 const ENTITY_TYPES = new Set(["unit", "item", "trait"]);
@@ -55,7 +56,62 @@ function derivedEmblemAliases(record, entityType) {
   return derived;
 }
 
-function recordAliases(record, entityType) {
+function unitTraitNames(record, catalog, details) {
+  const apiName = String(record?.apiName ?? "");
+  const official = details?.units?.get?.(apiName) ?? {};
+  const names = [
+    ...array(official.traitNames),
+    ...array(record?.traitNames)
+  ].map(String).filter(Boolean);
+  if (names.length) return [...new Set(names)];
+  return [...new Set(array(record?.traits).map((traitId) => {
+    const id = baseTraitId(traitId);
+    const trait = catalog?.traitByFilterId?.get?.(String(traitId))
+      ?? catalog?.traitByApiName?.get?.(id);
+    return trait ? String(displayName(trait)) : "";
+  }).filter(Boolean))];
+}
+
+function buildDuplicateUnitDisambiguation(records, catalog, details) {
+  const groups = new Map();
+  for (const record of records) {
+    const key = normalizeAlias(displayName(record));
+    if (!key) continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(record);
+  }
+  const byApiName = new Map();
+  for (const record of records) {
+    const apiName = canonicalApiName(record, "unit");
+    if (!apiName) continue;
+    const baseName = String(displayName(record));
+    const peers = groups.get(normalizeAlias(baseName)) ?? [record];
+    const form = akaliForm(apiName);
+    const extraAliases = [...akaliAliases(apiName)];
+    let candidateName = form?.name ?? baseName;
+    if (peers.length > 1) {
+      const peerTraitSets = peers.map((peer) => new Set(unitTraitNames(peer, catalog, details)));
+      const ownTraits = unitTraitNames(record, catalog, details);
+      const distinguishingTraits = ownTraits.filter((trait) => (
+        peerTraitSets.some((set) => !set.has(trait))
+      ));
+      for (const trait of distinguishingTraits) {
+        extraAliases.push(`${trait}${baseName}`, `${trait} ${baseName}`, `${trait}的${baseName}`, `${trait}·${baseName}`, `${baseName}${trait}`);
+      }
+      if (!form && distinguishingTraits.length) {
+        const trait = distinguishingTraits[0];
+        candidateName = /[a-z0-9]$/iu.test(trait) ? `${trait} ${baseName}` : `${trait}${baseName}`;
+      }
+    }
+    byApiName.set(apiName, {
+      candidateName,
+      extraAliases: [...new Set(extraAliases)]
+    });
+  }
+  return byApiName;
+}
+
+function recordAliases(record, entityType, extraAliases = []) {
   return [
     canonicalApiName(record, entityType),
     record?.apiName,
@@ -65,24 +121,29 @@ function recordAliases(record, entityType) {
     record?.displayName,
     record?.name,
     ...(record?.aliases ?? []),
-    ...derivedEmblemAliases(record, entityType)
+    ...derivedEmblemAliases(record, entityType),
+    ...extraAliases
   ].filter(Boolean).map(String);
 }
 
-function exactAliasResolution(catalog, entityType, requestedNames) {
+function exactAliasResolution(catalog, entityType, requestedNames, details) {
   const records = catalogRecords(catalog, entityType).filter((record) => record?.current !== false);
+  const unitDisambiguation = entityType === "unit"
+    ? buildDuplicateUnitDisambiguation(records, catalog, details)
+    : null;
   const requests = requestedNames.map((inputName) => {
     const normalizedName = normalizeAlias(inputName);
     const byApiName = new Map();
     for (const record of records) {
-      const matchedAlias = recordAliases(record, entityType).find((alias) => (
+      const apiName = canonicalApiName(record, entityType);
+      const disambiguation = unitDisambiguation?.get(apiName);
+      const matchedAlias = recordAliases(record, entityType, disambiguation?.extraAliases).find((alias) => (
         normalizeAlias(alias) === normalizedName
       ));
-      const apiName = canonicalApiName(record, entityType);
       if (!matchedAlias || !apiName || byApiName.has(apiName)) continue;
       byApiName.set(apiName, {
         apiName,
-        name: String(displayName(record)),
+        name: String(disambiguation?.candidateName ?? displayName(record)),
         matchedAlias
       });
     }
@@ -94,9 +155,10 @@ function exactAliasResolution(catalog, entityType, requestedNames) {
         ));
         const apiName = canonicalApiName(record, entityType);
         if (!matchedAlias || !apiName || byApiName.has(apiName)) continue;
+        const disambiguation = unitDisambiguation?.get(apiName);
         byApiName.set(apiName, {
           apiName,
-          name: String(displayName(record)),
+          name: String(disambiguation?.candidateName ?? displayName(record)),
           matchedAlias,
           matchType: "curated_fuzzy_alias"
         });
@@ -214,7 +276,7 @@ export function queryEntityCatalog({ catalog, details, input = {}, updatedAt, na
     throw new TypeError("filters.names and filters.apiNames are mutually exclusive");
   }
   let resolution = requestedNames.length
-    ? exactAliasResolution(catalog, entityType, requestedNames)
+    ? exactAliasResolution(catalog, entityType, requestedNames, details)
     : null;
   let results = entityType === "unit"
     ? unitRecords(catalog, details)
@@ -231,10 +293,20 @@ export function queryEntityCatalog({ catalog, details, input = {}, updatedAt, na
   });
   if (resolution && normalizeEntityNameResolutionMode(nameResolution.mode) !== "off") {
     const eligibleIds = new Set(results.filter(record => record.current !== false).map(record => record.apiName));
-    const entries = catalogRecords(catalog, entityType)
-      .filter(record => record.current !== false && eligibleIds.has(canonicalApiName(record, entityType)))
-      .map(record => ({ apiName: canonicalApiName(record, entityType), name: String(displayName(record)),
-        aliases: recordAliases(record, entityType) }));
+    const currentCatalogRecords = catalogRecords(catalog, entityType)
+      .filter(record => record.current !== false && eligibleIds.has(canonicalApiName(record, entityType)));
+    const unitDisambiguation = entityType === "unit"
+      ? buildDuplicateUnitDisambiguation(currentCatalogRecords, catalog, details)
+      : null;
+    const entries = currentCatalogRecords.map(record => {
+      const apiName = canonicalApiName(record, entityType);
+      const disambiguation = unitDisambiguation?.get(apiName);
+      return {
+        apiName,
+        name: String(disambiguation?.candidateName ?? displayName(record)),
+        aliases: recordAliases(record, entityType, disambiguation?.extraAliases)
+      };
+    });
     resolution = applyEntityNameCandidates({ catalog, entityType, entries, resolution, options: nameResolution });
   }
   if (resolution) {

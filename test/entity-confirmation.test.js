@@ -245,3 +245,297 @@ test("ReactLoop rejects redundant ask_user for an already-confirmed entity and r
   assert.notEqual(result.status, "clarification_required");
   assert.equal(decisionCalls, 3);
 });
+
+test("Set 19 Akali shorthand and duplicate-name units resolve directly or surface distinct candidates", () => {
+  assert.equal(akaliSelection("真伤卡丽", null)?.apiName, "DA_Akali_TrueDamage19");
+  assert.equal(akaliSelection("KDA卡丽", null)?.apiName, "DA_AkaliKDA19");
+  assert.equal(akaliSelection("真伤卡莉丝塔", null), null);
+
+  const catalog = {
+    units: [
+      { apiName: "DA_Akali_TrueDamage19", zhName: "阿卡丽", traitNames: ["真实伤害", "裁决使"], current: true },
+      { apiName: "DA_AkaliKDA19", zhName: "阿卡丽", traitNames: ["K/DA", "裁决使"], current: true },
+      { apiName: "DA_TestDualA", zhName: "双形态英雄", traitNames: ["星界", "法师"], current: true },
+      { apiName: "DA_TestDualB", zhName: "双形态英雄", traitNames: ["幽影", "法师"], current: true }
+    ],
+    items: [],
+    traits: []
+  };
+
+  const direct = queryEntityCatalog({
+    catalog,
+    input: {
+      entityType: "unit",
+      filters: { names: ["真实伤害阿卡丽", "真伤阿卡丽", "真伤卡丽", "K/DA阿卡丽", "KDA卡丽", "星界双形态英雄"] }
+    }
+  });
+  assert.deepEqual(
+    direct.resolution.requests.map((entry) => [entry.inputName, entry.status, entry.candidates[0]?.apiName]),
+    [
+      ["真实伤害阿卡丽", "resolved", "DA_Akali_TrueDamage19"],
+      ["真伤阿卡丽", "resolved", "DA_Akali_TrueDamage19"],
+      ["真伤卡丽", "resolved", "DA_Akali_TrueDamage19"],
+      ["K/DA阿卡丽", "resolved", "DA_AkaliKDA19"],
+      ["KDA卡丽", "resolved", "DA_AkaliKDA19"],
+      ["星界双形态英雄", "resolved", "DA_TestDualA"]
+    ]
+  );
+
+  const ambiguous = queryEntityCatalog({
+    catalog,
+    input: { entityType: "unit", filters: { names: ["阿卡丽", "双形态英雄"] } }
+  });
+  assert.equal(ambiguous.resolution.requests[0].status, "ambiguous");
+  assert.deepEqual(
+    ambiguous.resolution.requests[0].candidates.map((c) => [c.apiName, c.name]),
+    [
+      ["DA_Akali_TrueDamage19", "真实伤害阿卡丽"],
+      ["DA_AkaliKDA19", "K/DA 阿卡丽"]
+    ]
+  );
+  assert.equal(ambiguous.resolution.requests[1].status, "ambiguous");
+  assert.deepEqual(
+    ambiguous.resolution.requests[1].candidates.map((c) => [c.apiName, c.name]),
+    [
+      ["DA_TestDualA", "星界双形态英雄"],
+      ["DA_TestDualB", "幽影双形态英雄"]
+    ]
+  );
+});
+
+test("ReactLoop disambiguates duplicate Akali names without akaliVariant and re-resolves confirmed Akali by apiName", async () => {
+  const catalog = {
+    units: [
+      { apiName: "DA_Akali_TrueDamage19", zhName: "阿卡丽", traitNames: ["真实伤害", "裁决使"], current: true },
+      { apiName: "DA_AkaliKDA19", zhName: "阿卡丽", traitNames: ["K/DA", "裁决使"], current: true }
+    ],
+    items: [],
+    traits: []
+  };
+  const registry = new ToolRegistry(createStructuredToolDefinitions());
+  const toolExecutor = new ToolExecutor({ registry });
+  const catalogCalls = [];
+  const emittedDecisions = [];
+  let decisionCalls = 0;
+
+  // Turn 1: bare "阿卡丽出装" without akaliVariant in bridgeContext must stop right after
+  // entity_catalog_query with two distinct labels (never "“阿卡丽”可能指“阿卡丽”" or fake unit_builds).
+  const turn1Loop = new ReactLoop({
+    registry,
+    toolExecutor,
+    decisionProvider: async () => {
+      decisionCalls += 1;
+      if (decisionCalls === 1) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "call_tool",
+            tool: "entity_catalog_query",
+            arguments: { entityType: "unit", filters: { names: ["阿卡丽"] } },
+            purposeCode: "retrieve_entity_details"
+          }
+        };
+      }
+      return {
+        action: {
+          schemaVersion: "react-action.v1",
+          type: "call_tool",
+          tool: "unit_builds",
+          arguments: { unit: "DA_Akali_TrueDamage19" },
+          purposeCode: "retrieve_current_statistics"
+        }
+      };
+    },
+    handlers: {
+      entity_catalog_query: async (input) => {
+        catalogCalls.push(input.filters.names);
+        return {
+          ...queryEntityCatalog({ catalog, input, updatedAt: "2026-12-01T00:00:00Z" }),
+          // Simulate upstream candidates still carrying identical raw display names.
+          resolution: {
+            mode: "exact_alias",
+            requests: [{
+              inputName: "阿卡丽",
+              normalizedName: "阿卡丽",
+              status: "ambiguous",
+              candidates: [
+                { apiName: "DA_Akali_TrueDamage19", name: "阿卡丽", matchedAlias: "阿卡丽" },
+                { apiName: "DA_AkaliKDA19", name: "阿卡丽", matchedAlias: "阿卡丽" }
+              ]
+            }]
+          }
+        };
+      },
+      unit_builds: async () => assert.fail("unit_builds must not execute before disambiguation")
+    }
+  });
+
+  const turn1 = await turn1Loop.run({ input: "阿卡丽出装" }, {
+    onEvent: (event) => {
+      if (event.type === "decision") emittedDecisions.push(event.data?.tool ?? event.data?.type);
+    }
+  });
+  assert.equal(turn1.status, "clarification_required");
+  assert.equal(decisionCalls, 1);
+  assert.deepEqual(emittedDecisions, ["entity_catalog_query"]);
+  assert.equal(turn1.question, "“阿卡丽”有多个可能：真实伤害阿卡丽 / K/DA 阿卡丽。请确认你指的是哪个英雄。");
+  assert.deepEqual(turn1.clarificationContext.candidates, [
+    { apiName: "DA_Akali_TrueDamage19", name: "真实伤害阿卡丽" },
+    { apiName: "DA_AkaliKDA19", name: "K/DA 阿卡丽" }
+  ]);
+
+  // Turn 2: confirming even a legacy single candidate named "阿卡丽" must query by apiName
+  // instead of re-querying "阿卡丽" into an infinite loop.
+  const turn2CatalogNames = [];
+  const turn2BuildUnits = [];
+  let evidenceSeq = 0;
+  const turn2Loop = new ReactLoop({
+    registry,
+    toolExecutor,
+    decisionProvider: async ({ state }) => {
+      if (!state.evidence.some((entry) => entry.toolName === "unit_builds")) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "call_tool",
+            tool: "unit_builds",
+            arguments: { unit: "DA_Akali_TrueDamage19" },
+            purposeCode: "retrieve_current_statistics"
+          }
+        };
+      }
+      const buildEvidence = state.evidence.find((entry) => entry.toolName === "unit_builds");
+      return {
+        action: {
+          schemaVersion: "react-action.v1",
+          type: "finish",
+          answer: "真实伤害阿卡丽出装已返回。",
+          evidenceIds: [buildEvidence.evidenceId],
+          reasonCode: "sufficient_evidence",
+          narrative: null
+        }
+      };
+    },
+    handlers: {
+      entity_catalog_query: async (input) => {
+        turn2CatalogNames.push(input.filters.names);
+        return queryEntityCatalog({ catalog, input, updatedAt: "2026-12-01T00:00:00Z" });
+      },
+      unit_builds: async (input) => {
+        turn2BuildUnits.push(input.unit);
+        return {
+          type: "unit_build_rankings",
+          source: "metatft",
+          updatedAt: "2026-12-01T00:00:00Z",
+          unit: { apiName: input.unit, name: "阿卡丽" },
+          cards: [{ title: "主流", items: [{ apiName: "DA_HandOfJustice", name: "正义之手" }], stats: { games: 200 } }]
+        };
+      }
+    }
+  });
+
+  const turn2 = await turn2Loop.run({
+    input: "阿卡丽出装",
+    bridgeContext: {
+      pendingClarification: {
+        confirmationContext: {
+          type: "entity_candidate",
+          entityType: "unit",
+          inputName: "真实伤害阿卡丽",
+          originalInput: "真实伤害阿卡丽出装",
+          candidates: [{ apiName: "DA_Akali_TrueDamage19", name: "阿卡丽" }]
+        }
+      }
+    }
+  }, {
+    createEvidenceId: () => `ev-${++evidenceSeq}`
+  });
+  assert.equal(turn2.status, "completed");
+  assert.deepEqual(turn2CatalogNames, [["DA_Akali_TrueDamage19"]]);
+  assert.deepEqual(turn2BuildUnits, ["DA_Akali_TrueDamage19"]);
+});
+
+test("ReactLoop rejects ask_user demanding a composition for a single-champion build query", async () => {
+  const catalog = {
+    units: [
+      { apiName: "DA_Akali_TrueDamage19", zhName: "阿卡丽", traitNames: ["真实伤害"], current: true },
+      { apiName: "DA_AkaliKDA19", zhName: "阿卡丽", traitNames: ["K/DA"], current: true }
+    ],
+    items: [],
+    traits: []
+  };
+  const registry = new ToolRegistry(createStructuredToolDefinitions());
+  const toolExecutor = new ToolExecutor({ registry });
+  const rejectedCodes = [];
+  let decisionCalls = 0;
+  let evidenceSeq = 0;
+  const loop = new ReactLoop({
+    registry,
+    toolExecutor,
+    decisionProvider: async () => {
+      decisionCalls += 1;
+      if (decisionCalls === 1) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "ask_user",
+            question: "请确认你要查询的真实伤害阿卡丽对应的具体阵容，以便我为你提供准确的出装信息。",
+            missingFields: ["composition"],
+            reasonCode: "missing_context"
+          }
+        };
+      }
+      if (decisionCalls === 2) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "call_tool",
+            tool: "entity_catalog_query",
+            arguments: { entityType: "unit", filters: { names: ["真伤阿卡丽"] } },
+            purposeCode: "retrieve_entity_details"
+          }
+        };
+      }
+      if (decisionCalls === 3) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "call_tool",
+            tool: "unit_builds",
+            arguments: { unit: "DA_Akali_TrueDamage19" },
+            purposeCode: "retrieve_current_statistics"
+          }
+        };
+      }
+      return {
+        action: {
+          schemaVersion: "react-action.v1",
+          type: "finish",
+          answer: "真实伤害阿卡丽出装已查询。",
+          evidenceIds: ["ev-2"],
+          reasonCode: "sufficient_evidence",
+          narrative: null
+        }
+      };
+    },
+    handlers: {
+      entity_catalog_query: async (input) => queryEntityCatalog({ catalog, input, updatedAt: "2026-12-01T00:00:00Z" }),
+      unit_builds: async (input) => ({
+        type: "unit_build_rankings",
+        source: "metatft",
+        updatedAt: "2026-12-01T00:00:00Z",
+        unit: { apiName: input.unit, name: "阿卡丽" },
+        cards: [{ title: "主流", items: [{ apiName: "DA_HandOfJustice", name: "正义之手" }], stats: { games: 200 } }]
+      })
+    }
+  });
+
+  const result = await loop.run({ input: "真伤阿卡丽出装" }, {
+    createEvidenceId: () => `ev-${++evidenceSeq}`,
+    onEvent: (event) => {
+      if (event.type === "decision_rejected") rejectedCodes.push(event.data?.code);
+    }
+  });
+  assert.ok(rejectedCodes.includes("unnecessary_composition_clarification"));
+  assert.equal(result.status, "completed");
+});

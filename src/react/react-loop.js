@@ -132,14 +132,16 @@ function confirmedEntityCatalogAction(request, availableToolNames, ledger) {
     || !availableToolNames.has("entity_catalog_query")
     || hasConfirmedEntityResolution(ledger, confirmation)
   ) return null;
+  const confirmed = confirmation.candidates[0];
+  const useApiName = request.bridgeContext?.view?.akaliVariant?.apiName === confirmed.apiName
+    || Boolean(akaliForm(confirmed.apiName));
   return {
     schemaVersion: "react-action.v1",
     type: "call_tool",
     tool: "entity_catalog_query",
     arguments: {
       entityType: confirmation.entityType,
-      filters: { names: [request.bridgeContext?.view?.akaliVariant?.apiName === confirmation.candidates[0].apiName
-        ? confirmation.candidates[0].apiName : confirmation.candidates[0].name] }
+      filters: { names: [useApiName ? confirmed.apiName : confirmed.name] }
     },
     purposeCode: "retrieve_entity_details"
   };
@@ -166,6 +168,40 @@ function redundantEntityConfirmationErrors(action, request, ledger) {
   ];
 }
 
+function disambiguatedCandidateLabels(candidates, catalogResults = []) {
+  const resultByApiName = new Map(
+    (Array.isArray(catalogResults) ? catalogResults : [])
+      .filter((row) => row?.apiName)
+      .map((row) => [String(row.apiName), row])
+  );
+  const baseLabels = candidates.map((candidate) => String(
+    akaliForm(candidate.apiName)?.name || candidate.name || candidate.apiName
+  ));
+  if (candidates.length <= 1 || new Set(baseLabels).size === candidates.length) {
+    return baseLabels;
+  }
+  const countByLabel = new Map();
+  for (const label of baseLabels) countByLabel.set(label, (countByLabel.get(label) ?? 0) + 1);
+  return candidates.map((candidate, index) => {
+    const base = baseLabels[index];
+    if ((countByLabel.get(base) ?? 0) <= 1) return base;
+    const peers = candidates.filter((_, peerIndex) => baseLabels[peerIndex] === base);
+    const ownTraits = Array.isArray(resultByApiName.get(String(candidate.apiName))?.traitNames)
+      ? resultByApiName.get(String(candidate.apiName)).traitNames.map(String).filter(Boolean)
+      : [];
+    const peerTraitSets = peers.map((peer) => new Set(
+      Array.isArray(resultByApiName.get(String(peer.apiName))?.traitNames)
+        ? resultByApiName.get(String(peer.apiName)).traitNames.map(String).filter(Boolean)
+        : []
+    ));
+    const distinguishing = ownTraits.find((trait) => peerTraitSets.some((set) => !set.has(trait)));
+    if (distinguishing) {
+      return /[a-z0-9]$/iu.test(distinguishing) ? `${distinguishing} ${base}` : `${distinguishing}${base}`;
+    }
+    return `${base} (${candidate.apiName})`;
+  });
+}
+
 function pendingEntityConfirmation(ledger, request = {}) {
   const entries = ledger.snapshot().entries;
   for (let entryIndex = entries.length - 1; entryIndex >= 0; entryIndex -= 1) {
@@ -177,14 +213,13 @@ function pendingEntityConfirmation(ledger, request = {}) {
     const candidates = [...new Map(pending.candidates.map((candidate) => [
       candidate.apiName, candidate
     ])).values()];
-    const label = candidate => (request.bridgeContext?.view?.akaliVariant && akaliForm(candidate.apiName)?.name)
-      || candidate.name || candidate.apiName;
-    const names = [...new Set(candidates.map(label).filter(Boolean))];
+    const labels = disambiguatedCandidateLabels(candidates, entry.value?.results);
+    const names = [...new Set(labels.filter(Boolean))];
     const entityType = String(entry.value?.entityType ?? "");
     const entityLabel = entityType === "unit" ? "英雄" : entityType === "item" ? "装备" : "羁绊";
     const missingField = entityType === "unit" ? "unit" : entityType === "item" ? "item" : "trait";
     const inputName = String(pending.inputName ?? pending.normalizedName ?? "这个名称");
-    const question = names.length === 1
+    const question = candidates.length === 1
       ? `“${inputName}”可能指“${names[0]}”，请确认是否是这个${entityLabel}。`
       : `“${inputName}”有多个可能：${names.join(" / ")}。请确认你指的是哪个${entityLabel}。`;
     return {
@@ -197,9 +232,9 @@ function pendingEntityConfirmation(ledger, request = {}) {
         inputName,
         originalInput: currentTurnUserText(request),
         equipmentCategoryScope: requestedEquipmentCategoryScope(currentTurnUserText(request)),
-        candidates: candidates.slice(0, 5).map((candidate) => ({
+        candidates: candidates.slice(0, 5).map((candidate, index) => ({
           apiName: String(candidate.apiName),
-          name: String(label(candidate))
+          name: String(labels[index])
         }))
       }
     };
@@ -305,6 +340,25 @@ function unnecessaryEquipmentClarificationErrors(action, request = {}) {
   );
   return asksForSpecificItem
     ? ["category-wide single-item rankings do not require a named performanceItem"]
+    : [];
+}
+
+function unnecessaryCompositionForUnitBuildErrors(action, request = {}, availableToolNames = new Set()) {
+  if (action?.type !== "ask_user" || !availableToolNames.has("unit_builds")) return [];
+  const userText = currentTurnUserText(request);
+  if (!/(?:出装|三件套|装备推荐|怎么出装|带什么装备|装备怎么出|怎么带装备)/u.test(userText)) return [];
+  if (/(?:阵容|体系|这套|那套)/u.test(userText)) return [];
+  if ((action.missingFields ?? []).some((field) => ["unit", "unitName", "champion", "hero"].includes(String(field)))) {
+    return [];
+  }
+  const asksForComposition = (
+    /(?:具体阵容|哪个阵容|哪套阵容|对应的.{0,6}阵容|确认.{0,12}阵容)/u.test(String(action.question ?? ""))
+    || (action.missingFields ?? []).some((field) => (
+      ["comp", "composition", "compositionId", "compName"].includes(String(field))
+    ))
+  );
+  return asksForComposition
+    ? ["single-champion build queries do not require specifying a composition"]
     : [];
 }
 
@@ -1876,6 +1930,30 @@ export class ReactLoop {
         continue;
       }
 
+      const compositionForBuildErrors = unnecessaryCompositionForUnitBuildErrors(
+        action,
+        request,
+        this.availableToolNames
+      );
+      if (compositionForBuildErrors.length) {
+        state.recordObservation({
+          type: "decision_rejected",
+          actionType: "ask_user",
+          errors: compositionForBuildErrors,
+          repairInstruction: "The user is asking for a single champion's equipment builds, which does NOT require a composition. Resolve the champion via entity_catalog_query (or reuse current resolved unit evidence) and call unit_builds directly without asking for a composition."
+        }, { progress: false });
+        emit("decision_rejected", {
+          iteration: state.decisions.length,
+          code: "unnecessary_composition_clarification",
+          errors: compositionForBuildErrors,
+          repairable: true
+        });
+        if (state.consecutiveNoProgress >= budget.maxConsecutiveNoProgress) {
+          return terminateForNoProgress("unnecessary_composition_clarification");
+        }
+        continue;
+      }
+
       const redundantConfirmationErrors = redundantEntityConfirmationErrors(action, request, ledger);
       if (redundantConfirmationErrors.length) {
         const confirmation = entityConfirmationContext(request);
@@ -2605,6 +2683,18 @@ export class ReactLoop {
           source: addition.entry.source,
           updatedAt: addition.entry.updatedAt
         });
+        if (action.tool === "entity_catalog_query") {
+          const entityConfirmation = pendingEntityConfirmation(ledger, request);
+          if (entityConfirmation) {
+            emit("ask_user", entityConfirmation);
+            return terminate("ask_user", {
+              status: "clarification_required",
+              question: entityConfirmation.question,
+              missingFields: entityConfirmation.missingFields,
+              clarificationContext: entityConfirmation.confirmationContext
+            });
+          }
+        }
       }
       if (state.consecutiveNoProgress >= budget.maxConsecutiveNoProgress) {
         return terminateForNoProgress();
