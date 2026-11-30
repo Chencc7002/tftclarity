@@ -664,18 +664,23 @@ const AGENT_TOOL_LABELS = Object.freeze({
   composition_tactical_details: ["阵容站位与强化符文", "composition positioning and augments"],
   composition_change_evaluation: ["阵容变更评估", "composition change evaluation"],
   composition_replacement_evaluation: ["阵容替换评估", "composition replacement evaluation"],
+  emblem_rankings: ["转职强度排行", "emblem rankings"],
+  emblem_carriers: ["转职携带者排行", "emblem carriers"],
   unit_builds: ["英雄出装数据", "champion build data"],
   unit_builds_batch: ["英雄出装批量数据", "champion build batch data"],
   item_carrier_rankings: ["装备携带者排行", "item carrier rankings"],
-  entity_catalog_query: ["当前赛季实体目录", "current-set entity catalog"],
+  player_pool_stats: ["个人对局数据", "personal match stats"],
+  entity_catalog_query: ["赛季实体目录", "current-set entity catalog"],
   unit_details: ["英雄详情", "champion details"],
   item_details: ["装备详情", "item details"],
-  item_details_batch: ["装备机制批量详情", "item mechanic details"],
+  item_details_batch: ["装备机制详情", "item mechanic details"],
   trait_details: ["羁绊详情", "trait details"],
-  patch_facts: ["官方补丁数值事实", "official numeric patch facts"],
-  semantic_search: ["本地知识索引", "local knowledge index"],
+  patch_facts: ["官方补丁数值", "official patch facts"],
+  semantic_search: ["机制与攻略知识", "mechanic and strategy knowledge"],
   strategy_video_search: ["攻略视频来源", "strategy video sources"]
 });
+
+const AUXILIARY_TRACE_TOOLS = new Set(["entity_catalog_query"]);
 
 function agentToolLabel(tool, locale) {
   const labels = AGENT_TOOL_LABELS[String(tool ?? "")];
@@ -695,45 +700,422 @@ function agentStageLabel(stage, locale) {
   return labels?.[localeIndex(locale)] ?? String(stage ?? "");
 }
 
-function agentTraceText(event, locale) {
-  const phase = String(event?.phase ?? "");
-  const data = event?.data ?? {};
+function isReadableLabel(value) {
+  const text = String(value ?? "").trim();
+  if (!text || text.length > 24) return false;
+  if (/^(?:DA_|TFT\d*_Item_|TFT\d*_Augment_|TFT\d*_Trait_|Set\d+_)/iu.test(text)) return false;
+  return true;
+}
+
+function extractTracePills(data, locale) {
+  if (!data || typeof data !== "object") return [];
   const zh = localeIndex(locale) === 0;
-  const tool = agentToolLabel(data.tool, locale);
-  const iteration = Number.isFinite(Number(data.iteration)) ? Number(data.iteration) : null;
-  if (phase === "request.accepted") return zh ? "已接收请求" : "Request accepted";
-  if (phase === "transport.retrying") return zh ? "连接中断，正在自动恢复本次查询" : "Connection interrupted; automatically resuming this request";
-  if (phase === "run_started") return zh ? "Agent 已启动，正在判断下一步" : "Agent started and is choosing the next step";
-  if (phase === "understanding.started") return zh ? "正在解析问题与上下文" : "Parsing the question and context";
-  if (phase === "understanding.resolved") return zh ? "问题与上下文已解析" : "Question and context resolved";
-  if (phase === "plan.ready") return zh ? "查询计划已生成" : "Query plan prepared";
-  if (phase === "retrieval.started") return zh ? "正在检索数据与证据" : "Retrieving data and evidence";
-  if (phase === "retrieval.completed") {
-    return zh
-      ? `数据检索完成${data.evidenceCount === null ? "" : `，获得 ${data.evidenceCount} 条证据`}`
-      : `Retrieval completed${data.evidenceCount === null ? "" : ` with ${data.evidenceCount} evidence item(s)`}`;
+  const pills = [];
+  const push = (label) => {
+    const clean = String(label ?? "").trim();
+    if (!clean || pills.includes(clean) || pills.length >= 4) return;
+    pills.push(clean);
+  };
+
+  const unitName = data?.unit?.name ?? data?.query?.unitName;
+  if (isReadableLabel(unitName)) push(unitName);
+
+  const starLevel = data?.query?.starLevel ?? data?.query?.star_level;
+  const starNum = Array.isArray(starLevel) ? Number(starLevel[0]) : Number(starLevel);
+  if (Number.isInteger(starNum) && starNum >= 1 && starNum <= 4) {
+    push(zh ? `${starNum}星` : `${starNum}★`);
   }
-  if (phase === "answer.started") return zh ? "正在基于证据组织回答" : "Preparing an evidence-grounded answer";
-  if (phase === "stage_started") return zh ? `正在${agentStageLabel(data.stage, locale)}` : `Started ${agentStageLabel(data.stage, locale)}`;
-  if (phase === "stage_completed") return zh ? `${agentStageLabel(data.stage, locale)}完成` : `Completed ${agentStageLabel(data.stage, locale)}`;
-  if (phase === "decision") {
-    if (data.type === "call_tool") return zh
-      ? `${iteration ? `第 ${iteration} 轮：` : ""}决定调用${tool}`
-      : `${iteration ? `Step ${iteration}: ` : ""}decided to call ${tool}`;
-    if (data.type === "finish") return zh ? "证据已满足，准备生成最终回答" : "Evidence is sufficient; preparing the final answer";
-    if (data.type === "ask_user") return zh ? "需要补充信息后才能继续" : "More information is required to continue";
-    return zh ? "Agent 已完成一步决策" : "Agent completed a decision step";
+
+  const itemName = data?.item?.name ?? data?.emblem?.name ?? data?.query?.itemName ?? data?.query?.emblemName;
+  if (isReadableLabel(itemName)) push(itemName);
+
+  const includeUnits = Array.isArray(data?.query?.includeUnits) ? data.query.includeUnits.filter(Boolean) : [];
+  const excludeUnits = Array.isArray(data?.query?.excludeUnits) ? data.query.excludeUnits.filter(Boolean) : [];
+  const filterMeta = data?.emblemUnitFilter;
+
+  if (includeUnits.length) {
+    const firstIncluded = filterMeta?.apiName && includeUnits.includes(filterMeta.apiName) && isReadableLabel(filterMeta.name)
+      ? filterMeta.name
+      : null;
+    if (firstIncluded && includeUnits.length === 1) {
+      push(zh ? `含：${firstIncluded}` : `With: ${firstIncluded}`);
+    } else {
+      push(zh ? `含 ${includeUnits.length} 棋子` : `With ${includeUnits.length} unit(s)`);
+    }
   }
-  if (phase === "tool_started") return zh ? `正在调用${tool}` : `Calling ${tool}`;
-  if (phase === "tool_completed") return zh ? `${tool}调用完成` : `${tool} completed`;
-  if (phase === "tool_failed") return zh ? `${tool}调用失败，Agent 正在调整` : `${tool} failed; the Agent is adjusting`;
-  if (phase === "evidence_added") return zh ? `已验证并加入${tool}证据` : `Validated and added evidence from ${tool}`;
-  if (phase === "evidence_promoted") return zh ? `已恢复上一轮的${tool}证据` : `Restored prior evidence from ${tool}`;
-  if (phase === "decision_rejected") return zh ? "本轮计划未通过校验，Agent 正在修正" : "The step failed validation; the Agent is correcting it";
-  if (phase === "answer") return zh ? "已生成有证据支持的回答" : "Generated an evidence-grounded answer";
-  if (phase === "termination") return zh ? "Agent 执行结束" : "Agent run finished";
-  if (phase === "error") return zh ? "Agent 遇到错误，正在尝试安全收尾" : "The Agent encountered an error and is wrapping up safely";
-  return "";
+  if (excludeUnits.length) {
+    const firstExcluded = filterMeta?.apiName && excludeUnits.includes(filterMeta.apiName) && isReadableLabel(filterMeta.name)
+      ? filterMeta.name
+      : null;
+    if (firstExcluded && excludeUnits.length === 1) {
+      push(zh ? `排除：${firstExcluded}` : `Excl: ${firstExcluded}`);
+    } else {
+      push(zh ? `排除 ${excludeUnits.length} 棋子` : `Excl ${excludeUnits.length} unit(s)`);
+    }
+  }
+
+  const days = Number(data?.query?.days);
+  if (data?.type === "comp_trends" && Number.isFinite(days) && days > 0) {
+    push(zh ? `近 ${days} 天` : `${days}d`);
+  }
+  return pills;
+}
+
+function buildMergedAgentSteps(events = [], data = null, { completed = false, locale = "zh-CN" } = {}) {
+  const zh = localeIndex(locale) === 0;
+  const steps = [];
+  let intentStep = null;
+  let synthesisStep = null;
+
+  const ensureIntentStep = () => {
+    if (!intentStep) {
+      intentStep = {
+        kind: "intent",
+        status: "running",
+        runningTitle: zh ? "正在读懂你的问题呀…" : "Reading your question…",
+        doneTitle: zh ? "读懂你的问题啦" : "Got your question",
+        title: zh ? "正在读懂你的问题呀…" : "Reading your question…",
+        badge: null,
+        pills: []
+      };
+      steps.push(intentStep);
+    }
+    return intentStep;
+  };
+
+  const completeIntentStep = () => {
+    if (!intentStep) return;
+    intentStep.status = "done";
+    intentStep.title = intentStep.doneTitle;
+  };
+
+  const findOpenToolStep = (tool) => {
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      const step = steps[i];
+      if (step.kind === "tool" && step.tool === tool && (step.status === "running" || !step.evidenceVerified)) {
+        return step;
+      }
+    }
+    return null;
+  };
+
+  const ensureToolStep = (tool, iteration = null) => {
+    completeIntentStep();
+    const label = agentToolLabel(tool, locale);
+    const existing = findOpenToolStep(tool);
+    if (existing && (existing.status === "running" || iteration === null || existing.iteration === iteration)) {
+      if (iteration !== null && existing.iteration === null) existing.iteration = iteration;
+      return existing;
+    }
+    const step = {
+      kind: "tool",
+      tool: String(tool ?? ""),
+      toolLabel: label,
+      iteration,
+      status: "running",
+      runningTitle: zh ? `正在翻找${label}…` : `Looking up ${label}…`,
+      doneTitle: zh ? `翻到${label}啦` : `Found ${label}`,
+      title: zh ? `正在翻找${label}…` : `Looking up ${label}…`,
+      badge: null,
+      evidenceVerified: false,
+      pills: []
+    };
+    steps.push(step);
+    return step;
+  };
+
+  const ensureSynthesisStep = (runningTitle, doneTitle) => {
+    completeIntentStep();
+    for (const step of steps) {
+      if (step.kind === "tool" && step.status === "running") {
+        step.status = "done";
+        step.title = step.doneTitle;
+      }
+    }
+    if (!synthesisStep) {
+      synthesisStep = {
+        kind: "synthesis",
+        status: "running",
+        runningTitle,
+        doneTitle,
+        title: runningTitle,
+        badge: null,
+        pills: []
+      };
+      steps.push(synthesisStep);
+    } else {
+      synthesisStep.runningTitle = runningTitle;
+      synthesisStep.doneTitle = doneTitle;
+      if (synthesisStep.status === "running") synthesisStep.title = runningTitle;
+    }
+    return synthesisStep;
+  };
+
+  for (const event of events) {
+    const phase = String(event?.phase ?? "");
+    const payload = event?.data ?? {};
+    const tool = payload.tool;
+    const iteration = Number.isFinite(Number(payload.iteration)) ? Number(payload.iteration) : null;
+
+    if (
+      phase === "request.accepted"
+      || phase === "run_started"
+      || phase === "understanding.started"
+      || phase === "understanding.resolved"
+      || phase === "plan.ready"
+    ) {
+      const step = ensureIntentStep();
+      if (phase === "understanding.resolved" || phase === "plan.ready") {
+        step.status = "done";
+        step.title = step.doneTitle;
+      }
+      continue;
+    }
+
+    if (phase === "transport.retrying") {
+      steps.push({
+        kind: "notice",
+        status: "warn",
+        title: zh ? "网络打了个盹，已经自动续上啦" : "Little network hiccup; resumed automatically",
+        badge: null,
+        pills: []
+      });
+      continue;
+    }
+
+    if (phase === "decision") {
+      if (payload.type === "call_tool" && tool) {
+        ensureToolStep(tool, iteration);
+      } else if (payload.type === "finish") {
+        ensureSynthesisStep(
+          zh ? "正在帮你整理小结论…" : "Putting your guide together…",
+          zh ? "结论整理好啦" : "Guide ready"
+        );
+      } else if (payload.type === "ask_user") {
+        const clarifyStep = ensureSynthesisStep(
+          zh ? "正在确认还需要的小细节…" : "Checking one quick detail…",
+          zh ? "想再确认一下小细节哦" : "Need one quick detail"
+        );
+        clarifyStep.status = "done";
+        clarifyStep.title = clarifyStep.doneTitle;
+      }
+      continue;
+    }
+
+    if (phase === "tool_started" && tool) {
+      ensureToolStep(tool, iteration);
+      continue;
+    }
+
+    if (phase === "tool_completed" && tool) {
+      const step = ensureToolStep(tool, iteration);
+      step.status = "done";
+      step.title = step.doneTitle;
+      continue;
+    }
+
+    if (phase === "evidence_added" && tool) {
+      const step = ensureToolStep(tool, iteration);
+      step.status = "done";
+      step.title = step.doneTitle;
+      step.evidenceVerified = true;
+      step.badge = zh ? "已核对" : "Checked";
+      continue;
+    }
+
+    if (phase === "evidence_promoted" && tool) {
+      completeIntentStep();
+      const label = agentToolLabel(tool, locale);
+      steps.push({
+        kind: "tool",
+        tool: String(tool),
+        toolLabel: label,
+        status: "done",
+        title: zh ? `复用刚才的${label}啦` : `Reused ${label}`,
+        doneTitle: zh ? `复用刚才的${label}啦` : `Reused ${label}`,
+        badge: zh ? "记着呢" : "Reused",
+        evidenceVerified: true,
+        pills: []
+      });
+      continue;
+    }
+
+    if (phase === "tool_failed" && tool) {
+      const step = ensureToolStep(tool, iteration);
+      const label = agentToolLabel(tool, locale);
+      step.status = "error";
+      step.title = zh ? `${label}暂时没连上，换个办法试试` : `${label} unavailable; trying another path`;
+      step.badge = zh ? "已绕路" : "Adjusted";
+      continue;
+    }
+
+    if (phase === "retrieval.started") {
+      ensureToolStep("retrieval", null);
+      const last = steps[steps.length - 1];
+      last.runningTitle = zh ? "正在翻找对局数据…" : "Looking up match data…";
+      last.doneTitle = zh ? "翻到对局数据啦" : "Found match data";
+      last.title = last.runningTitle;
+      continue;
+    }
+
+    if (phase === "retrieval.completed") {
+      const last = findOpenToolStep("retrieval");
+      if (last) {
+        last.status = "done";
+        last.title = last.doneTitle;
+        if (payload.evidenceCount != null) {
+          last.badge = zh ? `${payload.evidenceCount} 条数据` : `${payload.evidenceCount} items`;
+        }
+      }
+      continue;
+    }
+
+    if (phase === "answer.started") {
+      ensureSynthesisStep(
+        zh ? "正在帮你整理小结论…" : "Putting your guide together…",
+        zh ? "结论整理好啦" : "Guide ready"
+      );
+      continue;
+    }
+
+    if (phase === "stage_started" && payload.stage) {
+      const label = agentStageLabel(payload.stage, locale);
+      steps.push({
+        kind: "stage",
+        stage: String(payload.stage),
+        status: "running",
+        runningTitle: zh ? `正在${label}…` : `Working on ${label}…`,
+        doneTitle: zh ? `${label}完成啦` : `Finished ${label}`,
+        title: zh ? `正在${label}…` : `Working on ${label}…`,
+        badge: null,
+        pills: []
+      });
+      continue;
+    }
+
+    if (phase === "stage_completed" && payload.stage) {
+      for (let i = steps.length - 1; i >= 0; i -= 1) {
+        if (steps[i].kind === "stage" && steps[i].stage === String(payload.stage)) {
+          steps[i].status = "done";
+          steps[i].title = steps[i].doneTitle;
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (phase === "answer" || phase === "termination") {
+      if (phase === "answer") {
+        const step = ensureSynthesisStep(
+          zh ? "正在帮你整理小结论…" : "Putting your guide together…",
+          zh ? "结论整理好啦" : "Guide ready"
+        );
+        step.status = "done";
+        step.title = step.doneTitle;
+      } else {
+        completeIntentStep();
+      }
+      continue;
+    }
+
+    if (phase === "error") {
+      steps.push({
+        kind: "error",
+        status: "error",
+        title: zh ? "哎呀遇到点小状况，已帮你稳妥收尾" : "Hit a small snag and wrapped up safely",
+        badge: null,
+        pills: []
+      });
+    }
+  }
+
+  if (completed) {
+    for (const step of steps) {
+      if (step.status === "running") {
+        step.status = "done";
+        step.title = step.doneTitle ?? step.title;
+      }
+    }
+  }
+
+  // Attach user-readable query condition pills to the primary completed tool step.
+  const pills = extractTracePills(data, locale);
+  if (pills.length) {
+    let targetToolStep = null;
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      const step = steps[i];
+      if (step.kind === "tool" && step.status === "done" && !AUXILIARY_TRACE_TOOLS.has(step.tool)) {
+        targetToolStep = step;
+        break;
+      }
+    }
+    if (!targetToolStep) {
+      for (let i = steps.length - 1; i >= 0; i -= 1) {
+        if (steps[i].kind === "tool") {
+          targetToolStep = steps[i];
+          break;
+        }
+      }
+    }
+    if (targetToolStep) targetToolStep.pills = pills;
+  }
+
+  return steps;
+}
+
+function buildAgentSummaryLabel(steps, { completed = false, copy, locale = "zh-CN" } = {}) {
+  const zh = localeIndex(locale) === 0;
+  if (!steps.length) return completed ? copy.processed : copy.processing;
+
+  if (!completed) {
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      if (steps[i].status === "running") return steps[i].title;
+    }
+    return steps[steps.length - 1].title || copy.processing;
+  }
+
+  const toolSteps = steps.filter((step) => step.kind === "tool" && step.status === "done" && step.toolLabel);
+  const primaryLabels = [...new Set(
+    toolSteps
+      .filter((step) => !AUXILIARY_TRACE_TOOLS.has(step.tool))
+      .map((step) => step.toolLabel)
+  )];
+  const labels = primaryLabels.length
+    ? primaryLabels
+    : [...new Set(toolSteps.map((step) => step.toolLabel))];
+
+  if (labels.length === 1) {
+    return zh ? `帮查好${labels[0]}啦` : `Pulled ${labels[0]}`;
+  }
+  if (labels.length === 2) {
+    return zh ? `帮查好${labels[0]}、${labels[1]}啦` : `Pulled ${labels[0]} & ${labels[1]}`;
+  }
+  if (labels.length > 2) {
+    return zh ? `帮查好 ${labels.length} 项数据啦` : `Pulled ${labels.length} data sets`;
+  }
+  return zh ? "想好回复啦" : "Ready";
+}
+
+function renderMergedAgentTimeline(steps) {
+  return `<ol class="agent-status-timeline">${steps.map((step) => {
+    const active = step.status === "running";
+    const statusClass = `status-${step.status}`;
+    const icon = step.status === "done"
+      ? "✓"
+      : step.status === "running"
+        ? "✦"
+        : "!";
+    const badgeHtml = step.badge
+      ? `<span class="agent-step-badge">${escapeHtml(step.badge)}</span>`
+      : "";
+    const pillsHtml = step.pills?.length
+      ? `<span class="agent-step-pills">${step.pills.map((pill) => `<span class="agent-step-pill">${escapeHtml(pill)}</span>`).join("")}</span>`
+      : "";
+    return `<li class="agent-status-event ${statusClass}${active ? " active" : ""}"${active ? ' aria-current="step"' : ""}>`
+      + `<span class="agent-step-icon" aria-hidden="true">${icon}</span>`
+      + `<div class="agent-step-content"><p><span class="agent-step-title">${escapeHtml(step.title)}</span>${badgeHtml}</p>${pillsHtml}</div>`
+      + `</li>`;
+  }).join("")}</ol>`;
 }
 
 function renderChatUnderstandingTrace(data, summary, options, copy, locale) {
@@ -793,21 +1175,25 @@ function renderChatUnderstandingTrace(data, summary, options, copy, locale) {
     paragraphs.push(sentence(copy.uncertaintyPrefix, summary.uncertainties, locale));
   }
   if (completed) paragraphs.push(copy.completedMessage);
-  const agentEvents = (trace.events ?? [])
-    .map((event) => ({ event, text: agentTraceText(event, locale) }))
-    .filter((entry) => entry.text);
-  const traceBody = agentEvents.length
-    ? `<ol class="agent-status-timeline">${agentEvents.map((entry, index) => {
-      const active = !completed && index === agentEvents.length - 1;
-      const phaseClass = String(entry.event?.phase ?? "unknown").replace(/[^a-z0-9_-]+/giu, "-");
-      return `<li class="agent-status-event phase-${escapeHtml(phaseClass)}${active ? " active" : ""}"${active ? ' aria-current="step"' : ""}><span aria-hidden="true"></span><p>${escapeHtml(entry.text)}</p></li>`;
-    }).join("")}</ol>`
+  const mergedSteps = buildMergedAgentSteps(trace.events ?? [], data, { completed, locale });
+  const hasAgentTimeline = mergedSteps.length > 0;
+  const summaryLabel = hasAgentTimeline
+    ? buildAgentSummaryLabel(mergedSteps, { completed, copy, locale })
+    : (completed ? copy.processed : copy.processing);
+  const summaryIcon = hasAgentTimeline
+    ? `<span class="reasoning-trace-indicator ${completed ? "is-done" : "is-running"}" aria-hidden="true">${completed ? "✦" : "✦"}</span>`
+    : "";
+  const summarySep = hasAgentTimeline
+    ? `<span class="reasoning-trace-sep" aria-hidden="true">·</span>`
+    : "";
+  const traceBody = hasAgentTimeline
+    ? renderMergedAgentTimeline(mergedSteps)
     : paragraphs.map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join("");
 
   return `<details class="reasoning-trace chat-understanding-panel"${openAttribute}>
     <summary>
-      <span class="reasoning-trace-label">${escapeHtml(completed ? copy.processed : copy.processing)}</span>
-      <time data-processing-elapsed>${escapeHtml(duration)}</time>
+      ${summaryIcon}<span class="reasoning-trace-label">${escapeHtml(summaryLabel)}</span>
+      ${summarySep}<time data-processing-elapsed>${escapeHtml(duration)}</time>
       <span class="reasoning-trace-chevron" aria-hidden="true">›</span>
     </summary>
     <div class="reasoning-trace-body" aria-live="polite">

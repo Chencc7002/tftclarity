@@ -153,31 +153,66 @@ test("completed chat trace collapses to processed duration and keeps its audit p
   assert.equal(formatProcessingDuration(14_256_000), "3h 57m 36s");
 });
 
-test("chat trace renders the real Agent tool and evidence event timeline", () => {
-  const html = renderUnderstandingPanel(firstTurnPayload(), {
+test("chat trace merges verbose Agent events into clean steps, semantic summary header, and query pills", () => {
+  const streamingHtml = renderUnderstandingPanel(firstTurnPayload(), {
     locale: "zh-CN",
     surface: "chat",
     open: true,
     traceState: {
-      phase: "evidence_added",
+      phase: "tool_started",
       startedAt: 1_000,
       events: [
         { phase: "run_started", data: {} },
         { phase: "decision", data: { type: "call_tool", tool: "comps_rankings", iteration: 1 } },
-        { phase: "tool_started", data: { tool: "comps_rankings" } },
-        { phase: "tool_completed", data: { tool: "comps_rankings" } },
-        { phase: "evidence_added", data: { tool: "comps_rankings" } }
+        { phase: "tool_started", data: { tool: "comps_rankings" } }
       ]
     },
     now: 4_500
   });
 
-  assert.match(html, /class="agent-status-timeline"/);
-  assert.match(html, /第 1 轮：决定调用阵容排行数据/);
-  assert.match(html, /正在调用阵容排行数据/);
-  assert.match(html, /阵容排行数据调用完成/);
-  assert.match(html, /已验证并加入阵容排行数据证据/);
-  assert.doesNotMatch(html, /我正在识别你的目标、限制条件和上下文引用/);
+  assert.match(streamingHtml, /class="agent-status-timeline"/);
+  assert.match(streamingHtml, /reasoning-trace-indicator is-running/);
+  assert.match(streamingHtml, /正在翻找阵容排行数据…/);
+  assert.match(streamingHtml, /读懂你的问题啦/);
+  assert.doesNotMatch(streamingHtml, /Agent 已启动|决定调用|Agent 执行结束/);
+  assert.doesNotMatch(streamingHtml, /我正在识别你的目标、限制条件和上下文引用/);
+
+  const completedHtml = renderUnderstandingPanel({
+    ...firstTurnPayload(),
+    type: "emblem_rankings",
+    emblemUnitFilter: { apiName: "DA_Smeech19", name: "史密奇" },
+    query: { excludeUnits: ["DA_Smeech19"] }
+  }, {
+    locale: "zh-CN",
+    surface: "chat",
+    completed: true,
+    traceState: {
+      phase: "termination",
+      startedAt: 1_000,
+      completedAt: 7_200,
+      events: [
+        { phase: "run_started", data: {} },
+        { phase: "decision", data: { type: "call_tool", tool: "emblem_rankings", iteration: 1 } },
+        { phase: "tool_started", data: { tool: "emblem_rankings" } },
+        { phase: "tool_completed", data: { tool: "emblem_rankings" } },
+        { phase: "evidence_added", data: { tool: "emblem_rankings" } },
+        { phase: "decision", data: { type: "finish" } },
+        { phase: "answer", data: {} },
+        { phase: "termination", data: {} }
+      ]
+    }
+  });
+
+  assert.match(completedHtml, /reasoning-trace-indicator is-done/);
+  assert.match(completedHtml, /帮查好转职强度排行啦/);
+  assert.match(completedHtml, /<time data-processing-elapsed>6s<\/time>/);
+  assert.match(completedHtml, /已核对/);
+  assert.match(completedHtml, /排除：史密奇/);
+  assert.match(completedHtml, /结论整理好啦/);
+  // 8 raw ReAct events collapse into exactly 3 clean user-facing steps.
+  const stepCount = (completedHtml.match(/class="agent-status-event /gu) ?? []).length;
+  assert.equal(stepCount, 3);
+  assert.doesNotMatch(completedHtml, /Agent 已启动|决定调用|调用完成|证据已满足|Agent 执行结束/);
 });
 
 test("multi-turn summary identifies the previous task, current delta, and preserved conditions", () => {
