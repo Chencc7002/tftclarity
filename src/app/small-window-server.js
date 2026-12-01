@@ -5869,6 +5869,56 @@ function llmActivityForPayload(payload, runtime) {
   };
 }
 
+function extractQueryDiagnostics(payload = {}, llmActivity = null) {
+  if (!payload || typeof payload !== "object") return null;
+  const evidence = Array.isArray(payload.evidence) ? payload.evidence : [];
+  const toolNames = [];
+  const unresolvedTerms = [];
+  const ambiguousTerms = [];
+  const resolvedEntities = [];
+  for (const entry of evidence) {
+    if (entry?.temporalStatus === "historical") continue;
+    if (entry?.toolName) toolNames.push(String(entry.toolName));
+    if (entry?.toolName === "entity_catalog_query") {
+      for (const req of entry.value?.resolution?.requests ?? []) {
+        const term = String(req?.inputName ?? req?.normalizedName ?? "").trim();
+        if (!term) continue;
+        if (req.status === "not_found") unresolvedTerms.push(term);
+        else if (req.status === "ambiguous") ambiguousTerms.push(term);
+        else if (req.status === "resolved" && req.candidates?.[0]?.apiName) {
+          resolvedEntities.push(`${req.candidates[0].name ?? term}(${req.candidates[0].apiName})`);
+        }
+      }
+    } else if (entry?.toolName === "comps_rankings") {
+      const mention = String(entry.value?.query?.mention ?? "").trim();
+      if (mention && entry.value?.resolution?.status === "not_found") unresolvedTerms.push(mention);
+      else if (mention && entry.value?.resolution?.status === "ambiguous") ambiguousTerms.push(mention);
+    }
+  }
+  if (payload.clarificationContext?.inputName) {
+    ambiguousTerms.push(String(payload.clarificationContext.inputName).trim());
+  }
+  const type = String(payload.type ?? "");
+  const route = ["react_chat_result", "react_chat", "react_chat_error"].includes(type)
+    ? "react"
+    : "quick_task";
+  const warnings = [...new Set([
+    ...(Array.isArray(payload.warnings) ? payload.warnings : []),
+    ...(Array.isArray(payload.narrativeWarnings) ? payload.narrativeWarnings : [])
+  ].map(String).filter(Boolean))].slice(0, 12);
+  return {
+    route,
+    status: payload.status ?? (payload.ok === false ? "error" : "ok"),
+    terminationReason: payload.terminationReason ?? null,
+    warnings,
+    toolNames: [...new Set(toolNames)].slice(0, 10),
+    unresolvedTerms: [...new Set(unresolvedTerms.filter(Boolean))].slice(0, 8),
+    ambiguousTerms: [...new Set(ambiguousTerms.filter(Boolean))].slice(0, 8),
+    resolvedEntities: [...new Set(resolvedEntities)].slice(0, 8),
+    model: llmActivity?.model ?? payload.answer?.generatedConclusion?.model ?? null
+  };
+}
+
 async function persistQueryResponse(payload, runtime, details = {}) {
   const queryId = randomUUID();
   const visitorScope = String(details.scope ?? "local");
@@ -5886,6 +5936,7 @@ async function persistQueryResponse(payload, runtime, details = {}) {
       }
     };
   }
+  responseSnapshot.diagnostics = extractQueryDiagnostics(responseSnapshot, llmActivity);
   attachSessionEvidenceSnapshotHashes(responseSnapshot);
   payload.queryId = queryId;
   await runtime.cacheStore?.addQueryEvent?.({
@@ -10420,6 +10471,7 @@ const FEEDBACK_REASONS = new Set([
   "answer_unclear",
   "explanation_incorrect",
   "missing_information",
+  "clarification_loop",
   "other"
 ]);
 
@@ -10500,10 +10552,12 @@ async function handleTrustedFeedbackRequest(body, runtime, context = {}) {
       model: queryEvent.llmModel
     },
     durationMs: queryEvent.durationMs,
-    reason: normalized.reason
+    reason: normalized.reason,
+    linkedQuery: linkedQuerySummary(queryEvent)
   };
   const feedback = await runtime.cacheStore?.addFeedbackEvent?.(feedbackType, payload, {
     feedbackId,
+    seasonContextId: queryEvent.seasonContextId,
     queryId: normalized.queryId,
     visitorScope: currentScope,
     feedbackTarget: normalized.target,
@@ -10561,6 +10615,18 @@ async function handleTrustedAliasCandidateRequest(body, runtime, context = {}) {
 
 const USER_FEEDBACK_CATEGORIES = new Set(["bug", "data", "feature", "other"]);
 const ADMIN_FEEDBACK_STATUSES = new Set(["open", "in_progress", "resolved", "ignored"]);
+const ADMIN_ROOT_CAUSE_TAGS = new Set([
+  "",
+  "alias_missing",
+  "clarification_loop",
+  "season_lock",
+  "data_missing",
+  "data_accuracy",
+  "ui_ux",
+  "feature_request",
+  "model_quality",
+  "other"
+]);
 
 function feedbackVisitorBadge(visitorScope) {
   const scope = String(visitorScope ?? "").trim();
@@ -10584,12 +10650,19 @@ function linkedQuerySummary(event) {
     ?? response.question
     ?? ""
   ).trim().slice(0, 320);
+  const diagnostics = response.diagnostics ?? extractQueryDiagnostics(response, { model: event.llmModel ?? null });
   return {
     queryId: event.queryId,
     input: String(event.input ?? "").trim().slice(0, 320),
     answerPreview: answerPreview || null,
-    resultType: response.type ?? null,
+    resultType: response.type ?? event.resultType ?? null,
     seasonContextId: event.seasonContextId ?? null,
+    patch: event.patch ?? response.query?.patch ?? null,
+    cacheHit: Boolean(event.cacheHit ?? response.cache?.query?.hit),
+    llmUsed: Boolean(event.llmUsed),
+    llmModel: event.llmModel ?? diagnostics?.model ?? null,
+    durationMs: Number.isFinite(Number(event.durationMs)) ? Number(event.durationMs) : null,
+    diagnostics,
     createdAt: event.createdAt ?? null
   };
 }
@@ -10603,7 +10676,10 @@ function serializeAdminFeedbackItem(entry, linkedEvent = null) {
   const content = isUserFeedback
     ? String(payload.content ?? entry.reason ?? "").trim()
     : String(entry.reason ?? payload.reason ?? "").trim();
-  const linkedQuery = payload.linkedQuery ?? linkedQuerySummary(linkedEvent);
+  const baseLinked = payload.linkedQuery ?? linkedQuerySummary(linkedEvent);
+  const linkedQuery = baseLinked && !baseLinked.diagnostics && linkedEvent
+    ? { ...linkedQuerySummary(linkedEvent), ...baseLinked, diagnostics: linkedQuerySummary(linkedEvent)?.diagnostics ?? null }
+    : baseLinked;
   return {
     id: entry.id ?? null,
     feedbackId: entry.feedbackId ?? payload.feedbackId ?? String(entry.id ?? ""),
@@ -10622,6 +10698,12 @@ function serializeAdminFeedbackItem(entry, linkedEvent = null) {
     linkedQuery,
     status: normalizeFeedbackStatusForAdmin(entry.status),
     adminNote: payload.adminNote ? String(payload.adminNote) : "",
+    rootCauseTag: payload.rootCauseTag ? String(payload.rootCauseTag) : "",
+    featureTag: payload.featureTag ? String(payload.featureTag) : "",
+    fixCommit: payload.fixCommit ? String(payload.fixCommit) : "",
+    linkedAliasId: payload.linkedAliasId ?? null,
+    exportedToEvalAt: payload.exportedToEvalAt ? String(payload.exportedToEvalAt) : null,
+    resolvedAt: payload.resolvedAt ? String(payload.resolvedAt) : null,
     createdAt: entry.createdAt ?? null,
     updatedAt: entry.updatedAt ?? entry.createdAt ?? null
   };
@@ -10853,6 +10935,9 @@ export async function handleAdminFeedbackList(runtime, options = {}) {
         entry.payload?.content,
         entry.payload?.contact,
         entry.payload?.adminNote,
+        entry.payload?.rootCauseTag,
+        entry.payload?.featureTag,
+        entry.payload?.fixCommit,
         entry.payload?.linkedQuery?.input,
         entry.payload?.input,
         entry.rating
@@ -10865,7 +10950,7 @@ export async function handleAdminFeedbackList(runtime, options = {}) {
   const sliced = filtered.slice(0, limit);
   const items = await Promise.all(sliced.map(async (entry) => {
     let linkedEvent = null;
-    if (entry.queryId && !entry.payload?.linkedQuery && runtime.cacheStore?.getQueryEvent) {
+    if (entry.queryId && (!entry.payload?.linkedQuery || !entry.payload?.linkedQuery?.diagnostics) && runtime.cacheStore?.getQueryEvent) {
       try {
         linkedEvent = await runtime.cacheStore.getQueryEvent(entry.queryId);
       } catch {
@@ -10901,6 +10986,26 @@ export async function handleAdminFeedbackUpdate(feedbackId, body, runtime) {
   if (body?.adminNote !== undefined) {
     payloadPatch.adminNote = String(body.adminNote ?? "").trim().slice(0, 1000);
   }
+  if (body?.rootCauseTag !== undefined) {
+    const rootCauseTag = String(body.rootCauseTag ?? "").trim().toLowerCase();
+    if (!ADMIN_ROOT_CAUSE_TAGS.has(rootCauseTag)) {
+      throw feedbackHttpError("无效的根因标签", 400);
+    }
+    payloadPatch.rootCauseTag = rootCauseTag;
+  }
+  if (body?.featureTag !== undefined) {
+    payloadPatch.featureTag = String(body.featureTag ?? "").trim().slice(0, 40);
+  }
+  if (body?.fixCommit !== undefined) {
+    payloadPatch.fixCommit = String(body.fixCommit ?? "").trim().slice(0, 40);
+  }
+  if (body?.linkedAliasId !== undefined) {
+    const parsedId = Number(body.linkedAliasId);
+    payloadPatch.linkedAliasId = Number.isInteger(parsedId) && parsedId > 0 ? parsedId : null;
+  }
+  if (body?.exportedToEval === true) {
+    payloadPatch.exportedToEvalAt = new Date().toISOString();
+  }
   if (patch.status === "resolved") {
     payloadPatch.resolvedAt = new Date().toISOString();
   }
@@ -10908,15 +11013,19 @@ export async function handleAdminFeedbackUpdate(feedbackId, body, runtime) {
     patch.payload = payloadPatch;
   }
   if (!Object.keys(patch).length) {
-    throw feedbackHttpError("请提供要更新的状态或备注", 400);
+    throw feedbackHttpError("请提供要更新的状态、归因标签或备注", 400);
   }
 
   const updated = await runtime.cacheStore?.updateFeedbackEvent?.(id, patch);
   if (!updated) throw feedbackHttpError(`Feedback not found: ${id}`, 404);
   await recordAdminAudit(runtime, updated.seasonContextId, "update", "feedback_event", id, existing, updated);
   let linkedEvent = null;
-  if (updated.queryId && !updated.payload?.linkedQuery && runtime.cacheStore?.getQueryEvent) {
-    linkedEvent = await runtime.cacheStore.getQueryEvent(updated.queryId).catch(() => null);
+  if (updated.queryId && (!updated.payload?.linkedQuery || !updated.payload?.linkedQuery?.diagnostics) && runtime.cacheStore?.getQueryEvent) {
+    try {
+      linkedEvent = await Promise.resolve(runtime.cacheStore.getQueryEvent(updated.queryId));
+    } catch {
+      linkedEvent = null;
+    }
   }
   return {
     ok: true,
@@ -11314,6 +11423,7 @@ export async function handleAdminDashboardRequest(runtime, options = {}) {
     feedbackEvents,
     days,
     seasonContextId,
+    compareAt: options.compareAt ?? null,
     nowMs
   });
   const status = getSmallWindowRuntimeStatus(runtime);
@@ -12067,7 +12177,8 @@ export function createSmallWindowHandler(options = {}) {
         res.setHeader("cache-control", "private, no-store");
         return sendJson(res, 200, await handleAdminDashboardRequest(runtime, {
           days: url.searchParams.get("days") ?? undefined,
-          seasonContextId: url.searchParams.get("seasonContextId") ?? undefined
+          seasonContextId: url.searchParams.get("seasonContextId") ?? undefined,
+          compareAt: url.searchParams.get("compareAt") ?? undefined
         }));
       }
 

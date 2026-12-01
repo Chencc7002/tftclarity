@@ -563,3 +563,199 @@ test("Admin Basic Auth enforces TFT_AGENT_ADMIN_USERNAME when configured", async
   });
   assert.equal(okBearer.statusCode, 200);
 });
+
+test("Feedback closed-loop captures query diagnostics, triage tags, eval export, implicit signals, and demand leaderboard", async () => {
+  const store = await SQLiteCacheStore.open({ filePath: ":memory:" });
+  const nowMs = Date.parse("2026-12-02T12:00:00.000Z");
+  const beforeIso = "2026-11-30T10:00:00.000Z";
+  const afterIso = "2026-12-02T09:00:00.000Z";
+
+  store.addQueryEvent({
+    queryId: "q-loop-1",
+    seasonContextId: "set19-pbe",
+    visitorScope: "vis-a",
+    conversationId: "conv-loop",
+    input: "古典乐 锤石怎么玩",
+    resultType: "react_chat_result",
+    llmUsed: true,
+    llmModel: "doubao-seed-2-0-mini",
+    durationMs: 1400,
+    createdAt: beforeIso,
+    response: {
+      type: "react_chat_result",
+      status: "completed_with_warning",
+      terminationReason: "clarification_loop_blocked",
+      warnings: ["clarification_loop_blocked"],
+      answer: "不再继续追问。",
+      diagnostics: {
+        route: "react",
+        status: "completed_with_warning",
+        terminationReason: "clarification_loop_blocked",
+        warnings: ["clarification_loop_blocked"],
+        toolNames: ["entity_catalog_query"],
+        unresolvedTerms: ["新黑话词"],
+        ambiguousTerms: ["古典乐 锤石"],
+        resolvedEntities: [],
+        model: "doubao-seed-2-0-mini"
+      }
+    }
+  });
+
+  store.addQueryEvent({
+    queryId: "q-ok-2",
+    seasonContextId: "set19-pbe",
+    visitorScope: "vis-b",
+    conversationId: "conv-ok",
+    input: "如何解锁娑娜",
+    resultType: "react_chat_result",
+    llmUsed: true,
+    llmModel: "doubao-seed-2-0-mini",
+    durationMs: 900,
+    createdAt: afterIso,
+    response: {
+      type: "react_chat_result",
+      status: "completed",
+      answer: "10级并灵光一闪20次。",
+      diagnostics: {
+        route: "react",
+        status: "completed",
+        terminationReason: "finish",
+        warnings: [],
+        toolNames: ["entity_catalog_query", "unit_details"],
+        unresolvedTerms: [],
+        ambiguousTerms: [],
+        resolvedEntities: ["娑娜(DA_Sona19)"],
+        model: "doubao-seed-2-0-mini"
+      }
+    }
+  });
+
+  // Verify SQLite summary extraction exposes diagnostics without shipping full response_json
+  const summaries = store.listQueryEventSummaries({ seasonContextId: "set19-pbe" });
+  const loopSummary = summaries.find((row) => row.queryId === "q-loop-1");
+  assert.equal(loopSummary?.diagnostics?.terminationReason, "clarification_loop_blocked");
+  assert.deepEqual(loopSummary?.diagnostics?.unresolvedTerms, ["新黑话词"]);
+
+  const runtime = await createSmallWindowRuntimeAsync({
+    cacheStore: store,
+    adminToken: "loop-token",
+    prewarmCatalog: false
+  }, { ...process.env, TFT_AGENT_ADMIN_TOKEN: "loop-token" });
+  const handler = createSmallWindowHandler({ runtime });
+
+  // Submit user feedback linked to q-loop-1 (local mode visitorScope matches null/local? Test direct API with same scope)
+  store.addFeedbackEvent("user_feedback", {
+    feedbackId: "uf_loop_1",
+    category: "bug",
+    content: "一直在反问我确认锤石",
+    seasonContextId: "set19-pbe"
+  }, {
+    feedbackId: "uf_loop_1",
+    queryId: "q-loop-1",
+    visitorScope: "vis-a",
+    seasonContextId: "set19-pbe",
+    status: "open",
+    createdAt: beforeIso
+  });
+
+  // Duplicate visitor demand vs second visitor demand for deduplication check
+  store.addFeedbackEvent("user_feedback", {
+    feedbackId: "uf_feat_1",
+    category: "feature",
+    content: "想要棋子解锁条件",
+    featureTag: "棋子解锁条件",
+    rootCauseTag: "feature_request"
+  }, {
+    feedbackId: "uf_feat_1",
+    visitorScope: "vis-a",
+    seasonContextId: "set19-pbe",
+    status: "resolved",
+    createdAt: beforeIso
+  });
+  store.addFeedbackEvent("user_feedback", {
+    feedbackId: "uf_feat_2",
+    category: "feature",
+    content: "加个解锁条件吧",
+    featureTag: "棋子解锁条件",
+    rootCauseTag: "feature_request"
+  }, {
+    feedbackId: "uf_feat_2",
+    visitorScope: "vis-b",
+    seasonContextId: "set19-pbe",
+    status: "open",
+    createdAt: afterIso
+  });
+  store.addFeedbackEvent("bad_explanation", {
+    reason: "clarification_loop"
+  }, {
+    feedbackId: "q-loop-1:explanation",
+    queryId: "q-loop-1",
+    visitorScope: "vis-a",
+    seasonContextId: "set19-pbe",
+    feedbackTarget: "explanation",
+    rating: "unhelpful",
+    reason: "clarification_loop",
+    createdAt: beforeIso
+  });
+  store.addFeedbackEvent("good_explanation", {}, {
+    feedbackId: "q-ok-2:explanation",
+    queryId: "q-ok-2",
+    visitorScope: "vis-b",
+    seasonContextId: "set19-pbe",
+    feedbackTarget: "explanation",
+    rating: "helpful",
+    createdAt: afterIso
+  });
+
+  // Triage feedback via admin PATCH with Phase 1 structured fields + Eval export flag
+  const auth = { authorization: "Bearer loop-token" };
+  const patchRes = await invokeHandler(handler, {
+    method: "PATCH",
+    url: "/api/admin/feedback/uf_loop_1",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({
+      status: "resolved",
+      rootCauseTag: "clarification_loop",
+      featureTag: "对话体验",
+      fixCommit: "3b06818",
+      exportedToEval: true,
+      adminNote: "已拦截句号结尾二次确认"
+    })
+  });
+  assert.equal(patchRes.statusCode, 200, patchRes.text);
+
+  const listRes = await invokeHandler(handler, {
+    url: "/api/admin/feedback?source=user_feedback&status=all",
+    headers: auth
+  });
+  assert.equal(listRes.statusCode, 200, listRes.text);
+  const triaged = listRes.json().items.find((item) => item.feedbackId === "uf_loop_1");
+  assert.equal(triaged.rootCauseTag, "clarification_loop");
+  assert.equal(triaged.featureTag, "对话体验");
+  assert.equal(triaged.fixCommit, "3b06818");
+  assert.ok(triaged.exportedToEvalAt);
+  assert.equal(triaged.linkedQuery?.diagnostics?.terminationReason, "clarification_loop_blocked");
+  assert.deepEqual(triaged.linkedQuery?.diagnostics?.unresolvedTerms, ["新黑话词"]);
+
+  // Verify Phase 2 dashboard aggregation + before/after comparison
+  const dash = aggregateAdminDashboardMetrics({
+    queryEvents: summaries,
+    llmEvents: [],
+    feedbackEvents: store.listFeedbackEvents({ limit: 100 }),
+    days: 7,
+    seasonContextId: "set19-pbe",
+    compareAt: "2026-12-01T00:00:00.000Z",
+    nowMs
+  });
+  assert.equal(dash.feedbackLoop.implicitSignals.anomalousQueries, 1);
+  assert.equal(dash.feedbackLoop.implicitSignals.clarificationLoopCount, 1);
+  assert.equal(dash.feedbackLoop.implicitSignals.unresolvedTermsTop[0].term, "新黑话词");
+  assert.equal(dash.feedbackLoop.explicitFeedback.helpfulRate, 0.5);
+  assert.equal(dash.feedbackLoop.explicitFeedback.byReason[0].reason, "clarification_loop");
+  assert.equal(dash.feedbackLoop.explicitFeedback.byFeatureDemand[0].tag, "棋子解锁条件");
+  assert.equal(dash.feedbackLoop.explicitFeedback.byFeatureDemand[0].uniqueVisitors, 2);
+  assert.equal(dash.feedbackLoop.explicitFeedback.resolutionSummary.exportedToEvalCount, 1);
+  assert.equal(dash.feedbackLoop.periodComparison.before.anomalyRate, 1);
+  assert.equal(dash.feedbackLoop.periodComparison.after.anomalyRate, 0);
+  assert.equal(dash.feedbackLoop.periodComparison.after.helpfulRate, 1);
+});

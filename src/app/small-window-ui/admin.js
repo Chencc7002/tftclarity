@@ -21,6 +21,18 @@ const RATING_LABELS = {
   down: "没帮助"
 };
 
+const ROOT_CAUSE_LABELS = {
+  alias_missing: "绰号缺失",
+  clarification_loop: "重复追问",
+  season_lock: "赛季误判",
+  data_missing: "数据缺失",
+  data_accuracy: "数据不准",
+  model_quality: "回答质量",
+  ui_ux: "交互体验",
+  feature_request: "功能需求",
+  other: "其他"
+};
+
 const state = {
   activeView: "feedback",
   seasonContextId: "set18-live",
@@ -200,6 +212,9 @@ function renderFeedbackRows() {
     const meta = document.createElement("div");
     meta.className = "fb-preview-meta";
     const parts = [item.visitorBadge];
+    if (item.rootCauseTag) parts.push(`根因: ${ROOT_CAUSE_LABELS[item.rootCauseTag] ?? item.rootCauseTag}`);
+    if (item.featureTag) parts.push(`需求: ${item.featureTag}`);
+    if (item.fixCommit) parts.push(`修复: ${item.fixCommit}`);
     if (item.contact) parts.push(`联系: ${item.contact}`);
     if (item.linkedQuery?.input) parts.push(`关联提问: ${item.linkedQuery.input.slice(0, 32)}`);
     if (item.adminNote) parts.push(`备注: ${item.adminNote.slice(0, 28)}`);
@@ -263,6 +278,7 @@ function populateDrawer(item) {
     : `[${RATING_LABELS[item.rating] ?? item.rating ?? "评分"}] ${item.content || "用户未填写额外说明"}`;
 
   const linkedWrap = $("#drawer-linked-wrap");
+  const diagGrid = $("#drawer-diag-grid");
   if (item.linkedQuery?.input || item.queryId) {
     linkedWrap.hidden = false;
     $("#drawer-linked-input").textContent = item.linkedQuery?.input || "(未记录输入)";
@@ -270,8 +286,33 @@ function populateDrawer(item) {
       ? `AI 回复摘要：${item.linkedQuery.answerPreview}`
       : "";
     $("#drawer-linked-id").textContent = item.queryId || item.linkedQuery?.queryId || "-";
+    const diag = item.linkedQuery?.diagnostics ?? null;
+    const diagParts = [];
+    if (diag?.route) diagParts.push(`路由: ${diag.route === "react" ? "ReAct" : "快捷查询"}`);
+    if (diag?.status) diagParts.push(`状态: ${diag.status}`);
+    if (diag?.terminationReason) diagParts.push(`终止: ${diag.terminationReason}`);
+    if (diag?.model || item.linkedQuery?.llmModel) diagParts.push(`模型: ${diag?.model || item.linkedQuery?.llmModel}`);
+    if (Number.isFinite(Number(item.linkedQuery?.durationMs))) diagParts.push(`耗时: ${item.linkedQuery.durationMs}ms`);
+    if (diag?.toolNames?.length) diagParts.push(`工具: ${diag.toolNames.join(" → ")}`);
+    if (diag?.unresolvedTerms?.length) diagParts.push(`未识别词: ${diag.unresolvedTerms.join("、")}`);
+    if (diag?.ambiguousTerms?.length) diagParts.push(`歧义词: ${diag.ambiguousTerms.join("、")}`);
+    if (diag?.warnings?.length) diagParts.push(`警告: ${diag.warnings.join(", ")}`);
+    if (diagParts.length) {
+      diagGrid.hidden = false;
+      diagGrid.replaceChildren(...diagParts.map((text) => {
+        const chip = document.createElement("span");
+        chip.className = "diag-chip";
+        chip.textContent = text;
+        return chip;
+      }));
+    } else {
+      diagGrid.hidden = true;
+      diagGrid.replaceChildren();
+    }
   } else {
     linkedWrap.hidden = true;
+    diagGrid.hidden = true;
+    diagGrid.replaceChildren();
   }
 
   $("#drawer-meta-category").textContent = CATEGORY_LABELS[item.category] ?? item.category ?? "-";
@@ -282,7 +323,104 @@ function populateDrawer(item) {
     : `${item.visitorBadge} · 未留联系方式`;
 
   setDrawerStatus(item.status || "open");
+  $("#drawer-root-cause").value = item.rootCauseTag || "";
+  $("#drawer-feature-tag").value = item.featureTag || "";
+  $("#drawer-fix-commit").value = item.fixCommit || "";
   $("#drawer-admin-note").value = item.adminNote ?? "";
+  const evalBadge = $("#drawer-eval-badge");
+  if (item.exportedToEvalAt) {
+    evalBadge.hidden = false;
+    evalBadge.textContent = `已于 ${fmtTime(item.exportedToEvalAt)} 导出过回归用例`;
+  } else {
+    evalBadge.hidden = true;
+    evalBadge.textContent = "";
+  }
+}
+
+function selectedFeedbackItem() {
+  return state.feedbackItems.find((entry) => entry.feedbackId === state.selectedFeedbackId) ?? null;
+}
+
+function downloadJsonl(filename, record) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([`${JSON.stringify(record)}\n`], { type: "application/x-ndjson" }));
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+async function openAliasFromFeedback() {
+  const item = selectedFeedbackItem();
+  if (!item) return;
+  const diag = item.linkedQuery?.diagnostics ?? {};
+  const suggestedAlias = diag.unresolvedTerms?.[0]
+    || diag.ambiguousTerms?.[0]
+    || item.linkedQuery?.input?.slice(0, 24)
+    || item.content?.slice(0, 24)
+    || "";
+  const targetSeason = item.seasonContextId || state.seasonContextId;
+  closeFeedbackDrawer();
+  if (targetSeason && $("#season-context").querySelector(`option[value="${CSS.escape(targetSeason)}"]`)) {
+    $("#season-context").value = targetSeason;
+    state.seasonContextId = targetSeason;
+  }
+  setActiveView("tools");
+  openAliasModal({
+    id: "",
+    alias: suggestedAlias,
+    entityType: "unit",
+    apiName: "",
+    source: "feedback_triage",
+    enabled: true
+  });
+}
+
+async function exportFeedbackToEval() {
+  const item = selectedFeedbackItem();
+  if (!item) return;
+  const diag = item.linkedQuery?.diagnostics ?? null;
+  const evalCase = {
+    id: `fb_${String(item.feedbackId).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48)}`,
+    sourceFeedbackId: item.feedbackId,
+    seasonContextId: item.seasonContextId || "set19-pbe",
+    category: item.category,
+    rootCauseTag: $("#drawer-root-cause").value || item.rootCauseTag || null,
+    featureTag: $("#drawer-feature-tag").value.trim() || item.featureTag || null,
+    input: item.linkedQuery?.input || item.content || "",
+    userReport: item.content || "",
+    observed: {
+      resultType: item.linkedQuery?.resultType ?? null,
+      answerPreview: item.linkedQuery?.answerPreview ?? null,
+      route: diag?.route ?? null,
+      status: diag?.status ?? null,
+      terminationReason: diag?.terminationReason ?? null,
+      toolNames: diag?.toolNames ?? [],
+      warnings: diag?.warnings ?? [],
+      unresolvedTerms: diag?.unresolvedTerms ?? [],
+      ambiguousTerms: diag?.ambiguousTerms ?? [],
+      model: diag?.model ?? item.linkedQuery?.llmModel ?? null
+    },
+    expected: {
+      shouldNotLoopClarification: true,
+      notes: $("#drawer-admin-note").value.trim() || "请补充期望工具调用或答案断言"
+    },
+    exportedAt: new Date().toISOString()
+  };
+  downloadJsonl(`tftclarity-eval-${evalCase.id}.jsonl`, evalCase);
+  try {
+    await request(`/api/admin/feedback/${encodeURIComponent(item.feedbackId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        exportedToEval: true,
+        rootCauseTag: $("#drawer-root-cause").value,
+        featureTag: $("#drawer-feature-tag").value.trim()
+      })
+    });
+    await loadFeedback({ silent: true });
+    notify("已导出脱敏 Eval 回归用例（JSONL）");
+  } catch (error) {
+    notify(error.message);
+  }
 }
 
 function openFeedbackDrawer(item) {
@@ -310,10 +448,13 @@ async function saveFeedbackTriage() {
       method: "PATCH",
       body: JSON.stringify({
         status: state.drawerStatus,
+        rootCauseTag: $("#drawer-root-cause").value,
+        featureTag: $("#drawer-feature-tag").value.trim(),
+        fixCommit: $("#drawer-fix-commit").value.trim(),
         adminNote: $("#drawer-admin-note").value
       })
     });
-    notify("反馈状态已保存");
+    notify("反馈处理结果已保存");
     await loadFeedback({ silent: true });
     closeFeedbackDrawer();
   } catch (error) {
@@ -639,12 +780,36 @@ $("#season-context").addEventListener("change", async (event) => {
   }
 });
 
+$("#drawer-convert-alias").addEventListener("click", () => {
+  void openAliasFromFeedback();
+});
+$("#drawer-export-eval").addEventListener("click", () => {
+  void exportFeedbackToEval();
+});
+
 // Boot
 try {
   await loadSeasons();
-  const initialView = window.location.hash === "#tools" ? "tools" : "feedback";
+  const params = new URLSearchParams(window.location.search);
+  const querySeason = params.get("seasonContextId");
+  if (querySeason && $("#season-context").querySelector(`option[value="${CSS.escape(querySeason)}"]`)) {
+    $("#season-context").value = querySeason;
+    state.seasonContextId = querySeason;
+  }
+  const initialAlias = params.get("alias");
+  const initialView = (window.location.hash === "#tools" || initialAlias) ? "tools" : "feedback";
   setActiveView(initialView, { updateHash: false });
   await loadFeedback({ silent: true });
+  if (initialAlias) {
+    openAliasModal({
+      id: "",
+      alias: initialAlias,
+      entityType: params.get("entityType") || "unit",
+      apiName: "",
+      source: "dashboard_unresolved_term",
+      enabled: true
+    });
+  }
 } catch (error) {
   notify(error.message);
 }

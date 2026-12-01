@@ -35,10 +35,44 @@ const STAGE_LABELS = {
 const state = {
   days: 7,
   seasonContextId: "all",
+  compareAt: "",
   chartMode: "usage",
   dashboard: null,
   autoRefreshTimer: null,
   seasonsLoaded: false
+};
+
+const FEEDBACK_REASON_LABELS = {
+  entity_parse_error: "实体识别错误",
+  wrong_comp_context: "阵容上下文不符",
+  wrong_items: "推荐装备不合理",
+  outdated_data: "数据过时",
+  low_sample: "样本量偏低",
+  answer_unclear: "回答不够清晰",
+  explanation_incorrect: "解读不正确",
+  missing_information: "缺少关键信息",
+  clarification_loop: "一直在反问",
+  other: "其他原因",
+  unspecified: "未选择原因"
+};
+
+const ROOT_CAUSE_LABELS = {
+  alias_missing: "绰号缺失",
+  clarification_loop: "重复追问",
+  season_lock: "赛季误判",
+  data_missing: "数据缺失",
+  data_accuracy: "数据不准",
+  model_quality: "回答质量",
+  ui_ux: "交互体验",
+  feature_request: "功能需求",
+  other: "其他"
+};
+
+const SIGNAL_LABELS = {
+  clarification_loop: "重复追问/鬼打墙",
+  timeout: "查询超时",
+  error_or_degraded: "报错/降级",
+  unrecognized_term: "未识别词"
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -121,6 +155,7 @@ async function fetchDashboard() {
     days: String(state.days),
     seasonContextId: state.seasonContextId
   });
+  if (state.compareAt) params.set("compareAt", `${state.compareAt}T00:00:00.000Z`);
   const response = await fetch(`/api/admin/dashboard?${params.toString()}`, {
     credentials: "same-origin",
     headers: { accept: "application/json" }
@@ -628,6 +663,231 @@ function renderRecentQueries(dashboard) {
   }));
 }
 
+function renderFeedbackLoop(dashboard) {
+  const loop = dashboard.feedbackLoop ?? {};
+  const implicit = loop.implicitSignals ?? {};
+  const explicit = loop.explicitFeedback ?? {};
+  const res = explicit.resolutionSummary ?? {};
+  const cmp = loop.periodComparison ?? null;
+
+  const kpis = [
+    {
+      label: "隐式异常率",
+      value: fmtPct(implicit.anomalyRate ?? 0),
+      sub: `异常 ${fmtInt(implicit.anomalousQueries ?? 0)} 次 · 追问 ${fmtInt(implicit.clarificationLoopCount ?? 0)} · 超时 ${fmtInt(implicit.timeoutCount ?? 0)} · 降级 ${fmtInt(implicit.errorOrDegradedCount ?? 0)}`,
+      tone: (implicit.anomalyRate ?? 0) >= 0.08 ? "bad" : (implicit.anomalyRate ?? 0) >= 0.03 ? "warn" : "ok"
+    },
+    {
+      label: "回答好评率",
+      value: explicit.helpfulRate === null || explicit.helpfulRate === undefined ? "--" : fmtPct(explicit.helpfulRate),
+      sub: `赞 ${fmtInt(explicit.thumbsUp ?? 0)} · 踩 ${fmtInt(explicit.thumbsDown ?? 0)}`,
+      tone: explicit.helpfulRate !== null && explicit.helpfulRate < 0.7 ? "warn" : "ok"
+    },
+    {
+      label: "反馈闭环解决率",
+      value: res.resolutionRate === null || res.resolutionRate === undefined ? "--" : fmtPct(res.resolutionRate),
+      sub: `已解决 ${fmtInt(res.resolved ?? 0)} / 待处理 ${fmtInt(res.open ?? 0)} · 已转 Eval ${fmtInt(res.exportedToEvalCount ?? 0)}`,
+      tone: (res.open ?? 0) > 10 ? "warn" : "ok"
+    },
+    {
+      label: "未识别热词",
+      value: fmtInt((implicit.unresolvedTermsTop ?? []).length),
+      sub: `触发未识别查询 ${fmtInt(implicit.unrecognizedTermQueries ?? 0)} 次 · 需求主题 ${fmtInt((explicit.byFeatureDemand ?? []).length)} 类`,
+      tone: (implicit.unresolvedTermsTop ?? []).length > 0 ? "warn" : "ok"
+    }
+  ];
+
+  $("#loop-kpi-grid").replaceChildren(...kpis.map((item) => {
+    const el = document.createElement("div");
+    el.className = "loop-kpi";
+    const head = document.createElement("div");
+    head.className = "health-title";
+    const span = document.createElement("span");
+    span.textContent = item.label;
+    const dot = document.createElement("span");
+    dot.className = `status-dot ${item.tone === "ok" ? "" : item.tone}`.trim();
+    head.append(span, dot);
+    const val = document.createElement("div");
+    val.className = "health-metric";
+    val.textContent = item.value;
+    const sub = document.createElement("div");
+    sub.className = "health-sub";
+    sub.textContent = item.sub;
+    el.append(head, val, sub);
+    return el;
+  }));
+
+  const compareStrip = $("#period-compare-strip");
+  if (cmp?.before && cmp?.after) {
+    const splitLabel = String(cmp.splitAt ?? "").slice(0, 10);
+    const fmtRate = (v) => (v === null || v === undefined ? "--" : fmtPct(v));
+    const deltaAnomaly = ((cmp.after.anomalyRate ?? 0) - (cmp.before.anomalyRate ?? 0)) * 100;
+    const deltaSign = deltaAnomaly > 0 ? "+" : "";
+    compareStrip.textContent = `对比分界 ${splitLabel}（${cmp.customSplit ? "指定日期" : "时间窗中点"}）：前段 ${fmtInt(cmp.before.queries)} 次查询 / 异常率 ${fmtRate(cmp.before.anomalyRate)} / 好评率 ${fmtRate(cmp.before.helpfulRate)} → 后段 ${fmtInt(cmp.after.queries)} 次查询 / 异常率 ${fmtRate(cmp.after.anomalyRate)}（${deltaSign}${deltaAnomaly.toFixed(1)}pp）/ 好评率 ${fmtRate(cmp.after.helpfulRate)}`;
+  } else {
+    compareStrip.textContent = "暂无可对比的前后周期数据。";
+  }
+
+  const termRows = implicit.unresolvedTermsTop ?? [];
+  const termsBody = $("#unresolved-terms-rows");
+  if (!termRows.length) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 5;
+    td.className = "empty-state";
+    td.textContent = "窗口期内未检测到高频未识别词";
+    tr.append(td);
+    termsBody.replaceChildren(tr);
+  } else {
+    termsBody.replaceChildren(...termRows.map((row) => {
+      const tr = document.createElement("tr");
+      const tdTerm = document.createElement("td");
+      const strong = document.createElement("strong");
+      strong.textContent = row.term;
+      const tag = document.createElement("span");
+      tag.className = `badge ${row.kind === "not_found" ? "danger" : "warn"}`;
+      tag.style.marginLeft = "6px";
+      tag.textContent = row.kind === "not_found" ? "未命中" : "歧义";
+      tdTerm.append(strong, tag);
+
+      const tdSeason = document.createElement("td");
+      tdSeason.textContent = row.seasonContextId ?? "--";
+      const tdUv = document.createElement("td");
+      tdUv.className = "num";
+      tdUv.textContent = fmtInt(row.uniqueVisitors);
+      const tdCnt = document.createElement("td");
+      tdCnt.className = "num";
+      tdCnt.textContent = fmtInt(row.count);
+
+      const tdAct = document.createElement("td");
+      const link = document.createElement("a");
+      link.className = "loop-action-link";
+      const qs = new URLSearchParams({ alias: row.term, seasonContextId: row.seasonContextId || "" });
+      link.href = `/admin?${qs.toString()}#tools`;
+      link.textContent = "+ 加别名";
+      tdAct.append(link);
+
+      tr.append(tdTerm, tdSeason, tdUv, tdCnt, tdAct);
+      return tr;
+    }));
+  }
+
+  const demandRows = explicit.byFeatureDemand ?? [];
+  const maxDemand = Math.max(1, ...demandRows.map((r) => r.uniqueVisitors || r.count || 0));
+  const demandContainer = $("#demand-bars");
+  if (!demandRows.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "在 /admin 反馈抽屉里打上「需求 / 功能标签」后，这里会自动按独立访客排行";
+    demandContainer.replaceChildren(empty);
+  } else {
+    demandContainer.replaceChildren(...demandRows.slice(0, 8).map((row) => {
+      const wrap = document.createElement("div");
+      wrap.className = "bar-item";
+      const head = document.createElement("div");
+      head.className = "bar-item-head";
+      const label = document.createElement("strong");
+      label.textContent = row.tag;
+      const meta = document.createElement("span");
+      meta.textContent = `${fmtInt(row.uniqueVisitors)} 位玩家 · ${fmtInt(row.count)} 条（已解决 ${fmtInt(row.resolvedCount)}）`;
+      head.append(label, meta);
+      const track = document.createElement("div");
+      track.className = "bar-track";
+      const fill = document.createElement("div");
+      fill.className = "bar-fill";
+      fill.style.width = `${Math.max(6, Math.round((row.uniqueVisitors / maxDemand) * 100))}%`;
+      track.append(fill);
+      wrap.append(head, track);
+      return wrap;
+    }));
+  }
+
+  const reasonEntries = [
+    ...(explicit.byReason ?? []).map((r) => ({
+      label: `点踩 · ${FEEDBACK_REASON_LABELS[r.reason] ?? r.reason}`,
+      count: r.count,
+      sub: `${fmtInt(r.count)} 次`
+    })),
+    ...(explicit.byRootCause ?? []).map((r) => ({
+      label: `根因 · ${ROOT_CAUSE_LABELS[r.tag] ?? r.tag}`,
+      count: r.count,
+      sub: `${fmtInt(r.count)} 条（已解决 ${fmtInt(r.resolvedCount)}）`
+    }))
+  ].sort((a, b) => b.count - a.count).slice(0, 8);
+  const maxReason = Math.max(1, ...reasonEntries.map((r) => r.count));
+  const reasonContainer = $("#reason-root-bars");
+  if (!reasonEntries.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "暂无点踩或根因归类数据";
+    reasonContainer.replaceChildren(empty);
+  } else {
+    reasonContainer.replaceChildren(...reasonEntries.map((row) => {
+      const wrap = document.createElement("div");
+      wrap.className = "bar-item";
+      const head = document.createElement("div");
+      head.className = "bar-item-head";
+      const label = document.createElement("strong");
+      label.textContent = row.label;
+      const meta = document.createElement("span");
+      meta.textContent = row.sub;
+      head.append(label, meta);
+      const track = document.createElement("div");
+      track.className = "bar-track";
+      const fill = document.createElement("div");
+      fill.className = "bar-fill";
+      fill.style.width = `${Math.max(6, Math.round((row.count / maxReason) * 100))}%`;
+      track.append(fill);
+      wrap.append(head, track);
+      return wrap;
+    }));
+  }
+
+  const anomalies = implicit.recentAnomalies ?? [];
+  const anomalyBody = $("#anomaly-rows");
+  if (!anomalies.length) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.className = "empty-state";
+    td.textContent = "当前窗口期内无隐式异常会话";
+    tr.append(td);
+    anomalyBody.replaceChildren(tr);
+  } else {
+    anomalyBody.replaceChildren(...anomalies.map((row) => {
+      const tr = document.createElement("tr");
+      const tdTime = document.createElement("td");
+      tdTime.textContent = fmtShortTime(row.createdAt);
+      const tdSeason = document.createElement("td");
+      tdSeason.textContent = row.seasonContextId ?? "--";
+      const tdVis = document.createElement("td");
+      const code = document.createElement("code");
+      code.textContent = row.visitorBadge ?? "local";
+      tdVis.append(code);
+      const tdSig = document.createElement("td");
+      for (const sig of row.signals ?? []) {
+        const badge = document.createElement("span");
+        badge.className = `badge ${sig === "error_or_degraded" || sig === "timeout" ? "danger" : "warn"}`;
+        badge.style.marginRight = "4px";
+        badge.textContent = SIGNAL_LABELS[sig] ?? sig;
+        tdSig.append(badge);
+      }
+      const tdInput = document.createElement("td");
+      tdInput.className = "input-cell";
+      tdInput.textContent = row.input || "--";
+      tdInput.title = row.input || "";
+      const tdDiag = document.createElement("td");
+      const parts = [];
+      if (row.terminationReason) parts.push(row.terminationReason);
+      if (row.unresolvedTerms?.length) parts.push(`未识别: ${row.unresolvedTerms.join("、")}`);
+      if (row.warnings?.length) parts.push(row.warnings.join(", "));
+      tdDiag.textContent = parts.join(" · ") || "--";
+      tr.append(tdTime, tdSeason, tdVis, tdSig, tdInput, tdDiag);
+      return tr;
+    }));
+  }
+}
+
 function renderAll(dashboard) {
   state.dashboard = dashboard;
   populateSeasonOptions(dashboard.seasons);
@@ -635,6 +895,7 @@ function renderAll(dashboard) {
   renderTrendChart(dashboard);
   renderModelTable(dashboard);
   renderBreakdowns(dashboard);
+  renderFeedbackLoop(dashboard);
   renderRuntimeHealth(dashboard);
   renderRecentQueries(dashboard);
 }
@@ -682,6 +943,11 @@ function bindEvents() {
 
   $("#season-filter").addEventListener("change", (event) => {
     state.seasonContextId = event.target.value || "all";
+    refreshDashboard({ silent: true });
+  });
+
+  $("#compare-at-date")?.addEventListener("change", (event) => {
+    state.compareAt = event.target.value || "";
     refreshDashboard({ silent: true });
   });
 

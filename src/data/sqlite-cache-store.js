@@ -634,6 +634,17 @@ function rowToQueryEvent(row) {
 }
 
 function rowToQueryEventSummary(row) {
+  let diag = null;
+  if (row.diagnostics_json) {
+    try { diag = JSON.parse(row.diagnostics_json); } catch { diag = null; }
+  }
+  let warnings = Array.isArray(diag?.warnings) ? diag.warnings : [];
+  if (!warnings.length && row.warnings_json) {
+    try {
+      const parsed = JSON.parse(row.warnings_json);
+      if (Array.isArray(parsed)) warnings = parsed;
+    } catch { /* ignore */ }
+  }
   return {
     queryId: row.query_id,
     runId: row.run_id ?? null,
@@ -648,6 +659,17 @@ function rowToQueryEventSummary(row) {
     llmUsed: Boolean(row.llm_used),
     llmModel: row.llm_model ?? null,
     durationMs: Number.isFinite(row.duration_ms) ? row.duration_ms : null,
+    diagnostics: diag || row.response_status || row.termination_reason || warnings.length
+      ? {
+        route: diag?.route ?? null,
+        status: diag?.status ?? row.response_status ?? null,
+        terminationReason: diag?.terminationReason ?? row.termination_reason ?? null,
+        warnings,
+        toolNames: Array.isArray(diag?.toolNames) ? diag.toolNames : [],
+        unresolvedTerms: Array.isArray(diag?.unresolvedTerms) ? diag.unresolvedTerms : [],
+        ambiguousTerms: Array.isArray(diag?.ambiguousTerms) ? diag.ambiguousTerms : []
+      }
+      : null,
     createdAt: row.created_at
   };
 }
@@ -1507,7 +1529,11 @@ export class SQLiteCacheStore {
     const rows = bindAll(this.database.prepare(`
       SELECT query_id, run_id, season_context_id, visitor_scope, conversation_id,
              substr(input, 1, 120) AS input, result_type, patch,
-             cache_hit, cache_stale, llm_used, llm_model, duration_ms, created_at
+             cache_hit, cache_stale, llm_used, llm_model, duration_ms, created_at,
+             json_extract(response_json, '$.diagnostics') AS diagnostics_json,
+             json_extract(response_json, '$.status') AS response_status,
+             json_extract(response_json, '$.terminationReason') AS termination_reason,
+             json_extract(response_json, '$.warnings') AS warnings_json
       FROM query_events
       ${whereSql}
       ORDER BY created_at DESC

@@ -556,22 +556,40 @@ export class MemoryCacheStore {
       })
       .sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")))
       .slice(0, maxRows)
-      .map((entry) => ({
-        queryId: entry.queryId,
-        runId: entry.runId ?? null,
-        seasonContextId: entry.seasonContextId,
-        visitorScope: entry.visitorScope,
-        conversationId: entry.conversationId ?? null,
-        input: String(entry.input ?? "").slice(0, 120),
-        resultType: entry.resultType ?? null,
-        patch: entry.patch ?? null,
-        cacheHit: Boolean(entry.cacheHit),
-        cacheStale: Boolean(entry.cacheStale),
-        llmUsed: Boolean(entry.llmUsed),
-        llmModel: entry.llmModel ?? null,
-        durationMs: entry.durationMs ?? null,
-        createdAt: entry.createdAt
-      }));
+      .map((entry) => {
+        const resp = entry.response ?? {};
+        const diag = resp.diagnostics && typeof resp.diagnostics === "object" ? resp.diagnostics : null;
+        const warnings = Array.isArray(diag?.warnings)
+          ? diag.warnings
+          : Array.isArray(resp.warnings) ? resp.warnings : [];
+        return {
+          queryId: entry.queryId,
+          runId: entry.runId ?? null,
+          seasonContextId: entry.seasonContextId,
+          visitorScope: entry.visitorScope,
+          conversationId: entry.conversationId ?? null,
+          input: String(entry.input ?? "").slice(0, 120),
+          resultType: entry.resultType ?? null,
+          patch: entry.patch ?? null,
+          cacheHit: Boolean(entry.cacheHit),
+          cacheStale: Boolean(entry.cacheStale),
+          llmUsed: Boolean(entry.llmUsed),
+          llmModel: entry.llmModel ?? null,
+          durationMs: entry.durationMs ?? null,
+          diagnostics: diag || resp.status || resp.terminationReason || warnings.length
+            ? {
+              route: diag?.route ?? null,
+              status: diag?.status ?? resp.status ?? null,
+              terminationReason: diag?.terminationReason ?? resp.terminationReason ?? null,
+              warnings,
+              toolNames: Array.isArray(diag?.toolNames) ? diag.toolNames : [],
+              unresolvedTerms: Array.isArray(diag?.unresolvedTerms) ? diag.unresolvedTerms : [],
+              ambiguousTerms: Array.isArray(diag?.ambiguousTerms) ? diag.ambiguousTerms : []
+            }
+            : null,
+          createdAt: entry.createdAt
+        };
+      });
   }
 
   addLlmUsageEvent(record = {}) {

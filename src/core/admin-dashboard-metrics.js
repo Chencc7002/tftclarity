@@ -108,12 +108,82 @@ function roundUsd(value) {
   return Number(Number(value || 0).toFixed(6));
 }
 
+function classifyImplicitQueryAnomalies(event) {
+  const diag = event?.diagnostics && typeof event.diagnostics === "object"
+    ? event.diagnostics
+    : event?.response?.diagnostics ?? null;
+  const status = String(diag?.status ?? event?.response?.status ?? "").trim();
+  const terminationReason = String(diag?.terminationReason ?? event?.response?.terminationReason ?? "").trim();
+  const warnings = Array.isArray(diag?.warnings)
+    ? diag.warnings.map(String)
+    : Array.isArray(event?.response?.warnings) ? event.response.warnings.map(String) : [];
+  const unresolvedTerms = Array.isArray(diag?.unresolvedTerms) ? diag.unresolvedTerms.map(String).filter(Boolean) : [];
+  const ambiguousTerms = Array.isArray(diag?.ambiguousTerms) ? diag.ambiguousTerms.map(String).filter(Boolean) : [];
+
+  const signals = [];
+  if (
+    terminationReason === "clarification_loop_blocked"
+    || terminationReason === "unnecessary_season_clarification"
+    || warnings.some((w) => ["clarification_loop_blocked", "unnecessary_season_clarification", "redundant_entity_confirmation"].includes(w))
+  ) {
+    signals.push("clarification_loop");
+  }
+  if (
+    terminationReason === "deadline_exceeded"
+    || warnings.includes("deadline_partial_evidence")
+    || terminationReason === "run_timed_out"
+  ) {
+    signals.push("timeout");
+  }
+  if (
+    status === "failed"
+    || status === "error"
+    || event?.resultType === "react_chat_error"
+    || terminationReason === "decision_provider_failed"
+    || terminationReason === "tool_failure_circuit_open"
+    || warnings.some((w) => ["tool_failure_circuit_open", "decision_provider_answer_fallback"].includes(w))
+  ) {
+    signals.push("error_or_degraded");
+  }
+  if (unresolvedTerms.length > 0) {
+    signals.push("unrecognized_term");
+  }
+  return {
+    signals,
+    status,
+    terminationReason: terminationReason || null,
+    warnings,
+    unresolvedTerms,
+    ambiguousTerms
+  };
+}
+
+function summarizeFeedbackWindow(queryList, feedbackList, anomalyIds) {
+  let thumbsUp = 0;
+  let thumbsDown = 0;
+  for (const fb of feedbackList) {
+    if (fb.rating === "helpful" || fb.rating === "up" || fb.rating === "positive") thumbsUp += 1;
+    else if (fb.rating === "unhelpful" || fb.rating === "down" || fb.rating === "negative") thumbsDown += 1;
+  }
+  const rated = thumbsUp + thumbsDown;
+  const anomalies = queryList.filter((q) => anomalyIds.has(q.queryId)).length;
+  return {
+    queries: queryList.length,
+    anomalies,
+    anomalyRate: queryList.length > 0 ? Number((anomalies / queryList.length).toFixed(4)) : 0,
+    thumbsUp,
+    thumbsDown,
+    helpfulRate: rated > 0 ? Number((thumbsUp / rated).toFixed(4)) : null
+  };
+}
+
 export function aggregateAdminDashboardMetrics({
   queryEvents = [],
   llmEvents = [],
   feedbackEvents = [],
   days = 7,
   seasonContextId = null,
+  compareAt = null,
   nowMs = Date.now()
 } = {}) {
   const safeDays = Math.max(1, Math.min(90, Number.isInteger(Number(days)) ? Number(days) : 7));
@@ -382,6 +452,197 @@ export function aggregateAdminDashboardMetrics({
       durationMs: Number.isFinite(Number(event.durationMs)) ? Number(event.durationMs) : null
     }));
 
+  // Phase 2 closed-loop analytics: implicit negative signals, explicit feedback breakdown, demand leaderboard, period comparison
+  const anomalyQueryIds = new Set();
+  let clarificationLoopCount = 0;
+  let timeoutCount = 0;
+  let errorOrDegradedCount = 0;
+  let unrecognizedTermQueries = 0;
+  const unresolvedTermsMap = new Map();
+  const recentAnomalies = [];
+
+  // Detect consecutive clarification_required turns inside the same conversation as an implicit friction signal
+  const clarificationsByConv = new Map();
+  for (const event of queries) {
+    const info = classifyImplicitQueryAnomalies(event);
+    if (info.status === "clarification_required" && event.conversationId) {
+      const convKey = String(event.conversationId);
+      clarificationsByConv.set(convKey, (clarificationsByConv.get(convKey) ?? 0) + 1);
+    }
+  }
+  const multiClarifyConversations = new Set(
+    [...clarificationsByConv.entries()].filter(([, count]) => count >= 2).map(([convId]) => convId)
+  );
+
+  for (const event of [...queries].sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")))) {
+    const info = classifyImplicitQueryAnomalies(event);
+    const signals = [...info.signals];
+    if (
+      info.status === "clarification_required"
+      && event.conversationId
+      && multiClarifyConversations.has(String(event.conversationId))
+      && !signals.includes("clarification_loop")
+    ) {
+      signals.push("clarification_loop");
+    }
+    for (const term of [...info.unresolvedTerms, ...info.ambiguousTerms]) {
+      const normalized = term.trim();
+      if (!normalized || normalized.length > 40) continue;
+      const key = `${event.seasonContextId ?? "unknown"}::${normalized.toLowerCase()}`;
+      const row = unresolvedTermsMap.get(key) ?? {
+        term: normalized,
+        seasonContextId: event.seasonContextId ?? "unknown",
+        count: 0,
+        visitors: new Set(),
+        kind: info.unresolvedTerms.includes(term) ? "not_found" : "ambiguous"
+      };
+      row.count += 1;
+      row.visitors.add(String(event.visitorScope ?? "local"));
+      if (info.unresolvedTerms.includes(term)) row.kind = "not_found";
+      unresolvedTermsMap.set(key, row);
+    }
+    if (signals.length) {
+      const qid = event.queryId ?? `${event.createdAt}:${event.input}`;
+      anomalyQueryIds.add(qid);
+      if (signals.includes("clarification_loop")) clarificationLoopCount += 1;
+      if (signals.includes("timeout")) timeoutCount += 1;
+      if (signals.includes("error_or_degraded")) errorOrDegradedCount += 1;
+      if (signals.includes("unrecognized_term")) unrecognizedTermQueries += 1;
+      if (recentAnomalies.length < 15) {
+        recentAnomalies.push({
+          createdAt: event.createdAt ?? null,
+          seasonContextId: event.seasonContextId ?? null,
+          visitorBadge: shortVisitorBadge(event.visitorScope),
+          input: String(event.input ?? "").slice(0, 80),
+          signals,
+          terminationReason: info.terminationReason,
+          warnings: info.warnings.slice(0, 4),
+          unresolvedTerms: info.unresolvedTerms.slice(0, 4)
+        });
+      }
+    }
+  }
+
+  const unresolvedTermsTop = [...unresolvedTermsMap.values()]
+    .map((row) => ({
+      term: row.term,
+      seasonContextId: row.seasonContextId,
+      kind: row.kind,
+      count: row.count,
+      uniqueVisitors: row.visitors.size
+    }))
+    .sort((a, b) => b.uniqueVisitors - a.uniqueVisitors || b.count - a.count)
+    .slice(0, 20);
+
+  const byReasonMap = new Map();
+  const byRootCauseMap = new Map();
+  const byFeatureDemandMap = new Map();
+  let resolvedCount = 0;
+  let inProgressCount = 0;
+  let openCount = 0;
+  let ignoredCount = 0;
+  let exportedToEvalCount = 0;
+
+  for (const fb of feedbacks) {
+    const payload = fb.payload && typeof fb.payload === "object" ? fb.payload : {};
+    const status = String(fb.status ?? "open").toLowerCase();
+    if (fb.feedbackType === "user_feedback") {
+      if (status === "resolved") resolvedCount += 1;
+      else if (status === "in_progress") inProgressCount += 1;
+      else if (status === "ignored") ignoredCount += 1;
+      else openCount += 1;
+    }
+    if (payload.exportedToEvalAt) exportedToEvalCount += 1;
+
+    if (fb.rating === "unhelpful" || fb.rating === "down" || fb.rating === "negative") {
+      const reason = String(fb.reason ?? payload.reason ?? "unspecified").trim() || "unspecified";
+      byReasonMap.set(reason, (byReasonMap.get(reason) ?? 0) + 1);
+    }
+    const rootCauseTag = String(payload.rootCauseTag ?? "").trim();
+    if (rootCauseTag) {
+      const row = byRootCauseMap.get(rootCauseTag) ?? { tag: rootCauseTag, count: 0, resolvedCount: 0 };
+      row.count += 1;
+      if (status === "resolved") row.resolvedCount += 1;
+      byRootCauseMap.set(rootCauseTag, row);
+    }
+    const featureTag = String(payload.featureTag ?? "").trim();
+    if (featureTag) {
+      const row = byFeatureDemandMap.get(featureTag) ?? {
+        tag: featureTag,
+        count: 0,
+        visitors: new Set(),
+        openCount: 0,
+        resolvedCount: 0
+      };
+      row.count += 1;
+      row.visitors.add(String(fb.visitorScope ?? "anon"));
+      if (status === "resolved") row.resolvedCount += 1;
+      else if (status !== "ignored") row.openCount += 1;
+      byFeatureDemandMap.set(featureTag, row);
+    }
+  }
+
+  const ratedTotal = positiveFeedbacks + negativeFeedbacks;
+  const actionableFeedbackTotal = openCount + inProgressCount + resolvedCount;
+  const parsedCompareMs = compareAt ? Date.parse(String(compareAt)) : NaN;
+  const splitMs = Number.isFinite(parsedCompareMs) && parsedCompareMs > sinceMs && parsedCompareMs < nowMs
+    ? parsedCompareMs
+    : sinceMs + Math.floor((nowMs - sinceMs) / 2);
+  const beforeQueries = queries.filter((q) => Date.parse(String(q.createdAt ?? "")) < splitMs);
+  const afterQueries = queries.filter((q) => Date.parse(String(q.createdAt ?? "")) >= splitMs);
+  const beforeFeedbacks = feedbacks.filter((fb) => Date.parse(String(fb.createdAt ?? "")) < splitMs);
+  const afterFeedbacks = feedbacks.filter((fb) => Date.parse(String(fb.createdAt ?? "")) >= splitMs);
+  const periodComparison = {
+    splitAt: new Date(splitMs).toISOString(),
+    customSplit: Number.isFinite(parsedCompareMs),
+    before: summarizeFeedbackWindow(beforeQueries, beforeFeedbacks, anomalyQueryIds),
+    after: summarizeFeedbackWindow(afterQueries, afterFeedbacks, anomalyQueryIds)
+  };
+
+  const feedbackLoop = {
+    implicitSignals: {
+      anomalousQueries: anomalyQueryIds.size,
+      anomalyRate: totalQueries > 0 ? Number((anomalyQueryIds.size / totalQueries).toFixed(4)) : 0,
+      clarificationLoopCount,
+      timeoutCount,
+      errorOrDegradedCount,
+      unrecognizedTermQueries,
+      unresolvedTermsTop,
+      recentAnomalies
+    },
+    explicitFeedback: {
+      thumbsUp: positiveFeedbacks,
+      thumbsDown: negativeFeedbacks,
+      helpfulRate: ratedTotal > 0 ? Number((positiveFeedbacks / ratedTotal).toFixed(4)) : null,
+      byReason: [...byReasonMap.entries()]
+        .map(([reason, count]) => ({ reason, count }))
+        .sort((a, b) => b.count - a.count),
+      byRootCause: [...byRootCauseMap.values()]
+        .sort((a, b) => b.count - a.count),
+      byFeatureDemand: [...byFeatureDemandMap.values()]
+        .map((row) => ({
+          tag: row.tag,
+          count: row.count,
+          uniqueVisitors: row.visitors.size,
+          openCount: row.openCount,
+          resolvedCount: row.resolvedCount
+        }))
+        .sort((a, b) => b.uniqueVisitors - a.uniqueVisitors || b.count - a.count),
+      resolutionSummary: {
+        total: openCount + inProgressCount + resolvedCount + ignoredCount,
+        open: openCount,
+        inProgress: inProgressCount,
+        resolved: resolvedCount,
+        ignored: ignoredCount,
+        resolutionRate: actionableFeedbackTotal > 0
+          ? Number((resolvedCount / actionableFeedbackTotal).toFixed(4))
+          : null,
+        exportedToEvalCount
+      }
+    },
+    periodComparison
+  };
+
   return {
     window: {
       days: safeDays,
@@ -432,6 +693,7 @@ export function aggregateAdminDashboardMetrics({
     byStage,
     byResultType,
     bySeason,
-    recentQueries
+    recentQueries,
+    feedbackLoop
   };
 }

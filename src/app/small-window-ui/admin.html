@@ -236,10 +236,11 @@
       </div>
 
       <div id="drawer-linked-wrap" hidden>
-        <p class="drawer-section-title">关联查询上下文</p>
+        <p class="drawer-section-title">关联查询上下文与诊断快照</p>
         <div class="linked-query-box">
           <div><strong>玩家提问：</strong><span id="drawer-linked-input"></span></div>
           <p id="drawer-linked-answer"></p>
+          <div id="drawer-diag-grid" class="diag-chip-grid" hidden></div>
           <div><code>Query ID: <span id="drawer-linked-id"></span></code></div>
         </div>
       </div>
@@ -255,6 +256,15 @@
       </div>
 
       <div>
+        <p class="drawer-section-title">闭环快捷转化</p>
+        <div class="drawer-loop-actions">
+          <button type="button" id="drawer-convert-alias" class="btn">一键转为赛季别名</button>
+          <button type="button" id="drawer-export-eval" class="btn">导出 Eval 回归用例 (JSONL)</button>
+        </div>
+        <div id="drawer-eval-badge" class="drawer-helper-note" hidden></div>
+      </div>
+
+      <div>
         <p class="drawer-section-title">处理状态</p>
         <div class="triage-status-group" role="radiogroup" aria-label="处理状态">
           <button type="button" class="triage-status-btn" data-drawer-status="open">待处理</button>
@@ -263,6 +273,42 @@
           <button type="button" class="triage-status-btn" data-drawer-status="ignored">忽略</button>
         </div>
       </div>
+
+      <div class="form-grid-2">
+        <label class="form-field">
+          <span>根因归类</span>
+          <select id="drawer-root-cause">
+            <option value="">未归类</option>
+            <option value="alias_missing">绰号/别名缺失</option>
+            <option value="clarification_loop">重复追问/鬼打墙</option>
+            <option value="season_lock">赛季/版本误判</option>
+            <option value="data_missing">数据字段缺失</option>
+            <option value="data_accuracy">数据不准/口径问题</option>
+            <option value="model_quality">AI 回答质量</option>
+            <option value="ui_ux">界面与交互</option>
+            <option value="feature_request">新功能需求</option>
+            <option value="other">其他</option>
+          </select>
+        </label>
+        <label class="form-field">
+          <span>需求 / 功能标签</span>
+          <input id="drawer-feature-tag" type="text" maxlength="40" list="feature-tag-presets" placeholder="例如：阵容卡片 / 解锁条件">
+          <datalist id="feature-tag-presets">
+            <option value="阵容卡片"></option>
+            <option value="棋子解锁条件"></option>
+            <option value="搜索与绰号"></option>
+            <option value="出装对比"></option>
+            <option value="过渡与运营"></option>
+            <option value="移动端体验"></option>
+            <option value="战绩与复盘"></option>
+          </datalist>
+        </label>
+      </div>
+
+      <label class="form-field">
+        <span>关联修复 Commit / PR（可选）</span>
+        <input id="drawer-fix-commit" type="text" maxlength="40" placeholder="例如：a286fb2">
+      </label>
 
       <label class="form-field">
         <span>处理备注（仅管理端可见）</span>

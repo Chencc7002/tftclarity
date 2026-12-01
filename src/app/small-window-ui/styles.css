@@ -877,8 +877,11 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .feedback-button { min-height: 29px; padding: 0 9px; display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); background: var(--panel-elevated); font-size: 11px; }
 .feedback-button:hover:not(:disabled), .feedback-button.selected { border-color: color-mix(in srgb, var(--star-cyan) 48%, var(--line)); color: var(--star-cyan-dark); background: var(--star-cyan-soft); }
 .feedback-status { color: var(--muted); font-size: 10px; }
-.feedback-reasons { flex-basis: 100%; display: flex; justify-content: flex-end; align-items: flex-end; gap: 6px; }
+.feedback-reasons { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: flex-end; gap: 6px; }
 .feedback-reasons[hidden] { display: none; }
+.feedback-reason-chips { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.feedback-reason-chip { min-height: 26px; padding: 0 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink); font-size: 11px; cursor: pointer; transition: border-color .12s ease, background .12s ease, color .12s ease; }
+.feedback-reason-chip:hover { border-color: var(--star-cyan-dark); color: var(--star-cyan-dark); background: color-mix(in srgb, var(--star-cyan-dark) 8%, var(--panel)); }
 .feedback-reasons label { display: grid; gap: 3px; color: var(--muted); font-size: 10px; }
 .feedback-reasons select { max-width: 190px; min-height: 29px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; }
 .feedback-reason-submit { min-height: 29px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--star-cyan-dark); color: #fff; font-size: 11px; }

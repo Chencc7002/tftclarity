@@ -206,25 +206,46 @@ export class PostgresStore {
     if (options.seasonContextId && options.seasonContextId !== "all") { values.push(season(options)); clauses.push(`season_context_id = $${values.length}`); }
     values.push(limit(options.limit, 20000));
     const { rows } = await this.pool.query(
-      `SELECT query_id, season_context_id, visitor_scope, conversation_id, left(input, 120) AS input, result_type, cache_hit, cache_stale, llm_used, llm_model, duration_ms, created_at
+      `SELECT query_id, season_context_id, visitor_scope, conversation_id, left(input, 120) AS input, result_type, cache_hit, cache_stale, llm_used, llm_model, duration_ms, created_at,
+              response_json->'diagnostics' AS diagnostics_json,
+              response_json->>'status' AS response_status,
+              response_json->>'terminationReason' AS termination_reason,
+              response_json->'warnings' AS warnings_json
        FROM query_events ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
        ORDER BY created_at DESC LIMIT $${values.length}`,
       values
     );
-    return rows.map((row) => ({
-      queryId: row.query_id,
-      seasonContextId: row.season_context_id,
-      visitorScope: row.visitor_scope,
-      conversationId: row.conversation_id,
-      input: row.input,
-      resultType: row.result_type,
-      cacheHit: Boolean(row.cache_hit),
-      cacheStale: Boolean(row.cache_stale),
-      llmUsed: Boolean(row.llm_used),
-      llmModel: row.llm_model,
-      durationMs: row.duration_ms === null ? null : Number(row.duration_ms),
-      createdAt: iso(row.created_at)
-    }));
+    return rows.map((row) => {
+      const diag = row.diagnostics_json && typeof row.diagnostics_json === "object" ? row.diagnostics_json : null;
+      const warnings = Array.isArray(diag?.warnings)
+        ? diag.warnings
+        : Array.isArray(row.warnings_json) ? row.warnings_json : [];
+      return {
+        queryId: row.query_id,
+        seasonContextId: row.season_context_id,
+        visitorScope: row.visitor_scope,
+        conversationId: row.conversation_id,
+        input: row.input,
+        resultType: row.result_type,
+        cacheHit: Boolean(row.cache_hit),
+        cacheStale: Boolean(row.cache_stale),
+        llmUsed: Boolean(row.llm_used),
+        llmModel: row.llm_model,
+        durationMs: row.duration_ms === null ? null : Number(row.duration_ms),
+        diagnostics: diag || row.response_status || row.termination_reason || warnings.length
+          ? {
+            route: diag?.route ?? null,
+            status: diag?.status ?? row.response_status ?? null,
+            terminationReason: diag?.terminationReason ?? row.termination_reason ?? null,
+            warnings,
+            toolNames: Array.isArray(diag?.toolNames) ? diag.toolNames : [],
+            unresolvedTerms: Array.isArray(diag?.unresolvedTerms) ? diag.unresolvedTerms : [],
+            ambiguousTerms: Array.isArray(diag?.ambiguousTerms) ? diag.ambiguousTerms : []
+          }
+          : null,
+        createdAt: iso(row.created_at)
+      };
+    });
   }
   async addLlmUsageEvent(record = {}) {
     try {

@@ -204,6 +204,78 @@
           </article>
         </section>
 
+        <section class="card" id="feedback-loop-card">
+          <div class="card-header">
+            <div>
+              <h2>反馈闭环与质量监控</h2>
+              <p>聚合隐式负反馈（鬼打墙、超时、降级、未识别词）、用户需求热度与发版前后效果对比。</p>
+            </div>
+            <label class="compare-date-control">
+              <span>对比分界日期</span>
+              <input id="compare-at-date" type="date" aria-label="发版前后对比分界日期">
+            </label>
+          </div>
+          <div id="loop-kpi-grid" class="loop-kpi-grid"></div>
+          <div id="period-compare-strip" class="compare-strip"></div>
+
+          <div class="split-grid equal loop-subgrid">
+            <div class="loop-panel">
+              <div class="loop-panel-head">
+                <h3>未识别 / 歧义热词 Top 20</h3>
+                <span>点击可直接跳转添加赛季别名</span>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>词汇</th>
+                      <th>赛季</th>
+                      <th class="num">访客</th>
+                      <th class="num">次数</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="unresolved-terms-rows"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="loop-panel">
+              <div class="loop-panel-head">
+                <h3>产品需求验证热度（独立访客去重）</h3>
+                <span>来自 /admin 归类的需求标签</span>
+              </div>
+              <div id="demand-bars" class="bar-list"></div>
+              <div class="loop-panel-head loop-subhead">
+                <h3>点踩原因 &amp; 根因分布</h3>
+              </div>
+              <div id="reason-root-bars" class="bar-list"></div>
+            </div>
+          </div>
+
+          <div class="loop-panel loop-anomalies">
+            <div class="loop-panel-head">
+              <h3>近期隐式异常会话</h3>
+              <span>自动捕获重复追问、超时、降级与未识别词，无需等待用户举报</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>赛季</th>
+                    <th>访客</th>
+                    <th>信号类型</th>
+                    <th>玩家输入</th>
+                    <th>诊断说明</th>
+                  </tr>
+                </thead>
+                <tbody id="anomaly-rows"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
         <section class="card">
           <div class="card-header">
             <div>

@@ -2105,16 +2105,21 @@ function feedbackReasonPicker(target, cardIndex = null) {
     ["other", "feedbackReasonOther"]
   ];
   const explanationOptions = [
-    ["answer_unclear", "feedbackReasonUnclear"],
     ["explanation_incorrect", "feedbackReasonIncorrect"],
     ["missing_information", "feedbackReasonMissing"],
+    ["clarification_loop", "feedbackReasonClarificationLoop"],
+    ["answer_unclear", "feedbackReasonUnclear"],
     ["outdated_data", "feedbackReasonOutdated"],
     ["other", "feedbackReasonOther"]
   ];
   const options = target === "explanation" ? explanationOptions : recommendationOptions;
+  const quickChips = options.slice(0, 4);
   const cardAttribute = Number.isInteger(cardIndex) ? ` data-card-index="${cardIndex}"` : "";
   return `
     <div class="feedback-reasons" data-feedback-reasons="${target}"${cardAttribute} hidden>
+      <div class="feedback-reason-chips" role="group" aria-label="${escapeHtml(t("feedbackReasonPrompt"))}">
+        ${quickChips.map(([value, key]) => `<button type="button" class="feedback-reason-chip" data-feedback-quick-reason="${escapeHtml(value)}" data-feedback-quick-target="${escapeHtml(target)}">${escapeHtml(t(key))}</button>`).join("")}
+      </div>
       <label>
         <span>${t("feedbackReasonPrompt")}</span>
         <select data-feedback-reason>
@@ -6824,6 +6829,14 @@ async function handleResultClick(event) {
       queryId: sourceData?.queryId ?? state.lastResultId ?? null,
       queryInput: responseRecord?.input ?? state.lastInput ?? ""
     });
+    return;
+  }
+  const quickReasonChip = event.target.closest("button[data-feedback-quick-reason]");
+  if (quickReasonChip) {
+    const reasonGroup = quickReasonChip.closest("[data-feedback-reasons]");
+    const select = reasonGroup?.querySelector("[data-feedback-reason]");
+    if (select) select.value = quickReasonChip.dataset.feedbackQuickReason ?? "";
+    reasonGroup?.querySelector("button[data-feedback-reason-submit]")?.click();
     return;
   }
   const reasonSubmit = event.target.closest("button[data-feedback-reason-submit]");
