@@ -2426,6 +2426,20 @@ function localizedUnitDetail(official, catalogUnit, apiName, catalog, locale) {
       type: ability.typeEn ?? (containsHan(ability.type) ? null : ability.type)
     }
     : ability;
+  const localizedUnlock = official?.unlock?.required
+    ? {
+      ...official.unlock,
+      summary: normalizedLocale === "en-US"
+        ? (official.unlock.enSummary ?? official.unlock.summary ?? null)
+        : (official.unlock.summary ?? official.unlock.enSummary ?? null),
+      conditions: (official.unlock.conditions ?? []).map((condition) => ({
+        ...condition,
+        text: normalizedLocale === "en-US"
+          ? (condition.enText ?? condition.text)
+          : (condition.text ?? condition.enText)
+      }))
+    }
+    : null;
   return {
     ...(official ?? { stats: {}, ability: {}, traitNames: [] }),
     apiName,
@@ -2438,6 +2452,7 @@ function localizedUnitDetail(official, catalogUnit, apiName, catalog, locale) {
     traitNames: normalizedLocale === "en-US" ? traitNamesEn : traitNamesZh,
     traitNamesZh,
     traitNamesEn,
+    ...(localizedUnlock ? { unlock: localizedUnlock } : {}),
     ability: localizedAbility,
     iconUrl: official?.iconUrl ?? ASSET_RESOLVER.resolveUnit(apiName).iconUrl
   };

@@ -51,7 +51,8 @@ function entityFacts(entityType, record = {}) {
       stats: structuredClone(record.stats ?? null),
       mana: record.stats?.mana ?? null,
       range: record.stats?.attackRange ?? null,
-      role: record.role ?? null
+      role: record.role ?? null,
+      ...(record.unlock ? { unlock: structuredClone(record.unlock) } : {})
     };
   }
   if (entityType === "item") {

@@ -2420,6 +2420,20 @@ function renderUnitDetails(data) {
         </article>`).join("")}</div>`
     : `<div class="detail-muted">${escapeHtml(t("noStableItems"))}</div>`;
   const abilityDescription = escapeHtml(ability.description ?? "-").replace(/\n/g, "<br>");
+  const unlock = unit.unlock?.required ? unit.unlock : null;
+  const unlockConditions = Array.isArray(unlock?.conditions)
+    ? unlock.conditions.map((entry) => String(entry?.text ?? "").trim()).filter(Boolean)
+    : [];
+  const unlockBody = unlockConditions.length > 1
+    ? `<div class="unit-unlock-or">${escapeHtml(t("unlockOrHint"))}</div><ul class="unit-unlock-list">${unlockConditions.map((text) => `<li>${escapeHtml(text)}</li>`).join("")}</ul>`
+    : `<p>${escapeHtml(unlock?.summary ?? unlockConditions[0] ?? "")}</p>`;
+  const unlockHtml = unlock
+    ? `<strong class="detail-label">${escapeHtml(t("unlockCondition"))}</strong>
+      <section class="unit-unlock-card" data-unit-unlock>
+        ${unlock.levelRequired ? `<span class="unit-unlock-level">${escapeHtml(t("unlockLevelBadge", { value: unlock.levelRequired }))}</span>` : ""}
+        <div class="unit-unlock-body">${unlockBody}</div>
+      </section>`
+    : "";
 
   setResponseHtml(`
     <article class="result-card entity-detail-card">
@@ -2428,6 +2442,7 @@ function renderUnitDetails(data) {
         <div><div class="card-title">${escapeHtml(unitName)}</div><small>${unit.cost ? escapeHtml(t("unitCost", { value: unit.cost })) : ""}${unitRole ? ` · ${escapeHtml(unitRole)}` : ""}</small></div>
       </header>
       ${unitTraitNames.length ? `<div class="entity-chips">${unitTraitNames.map((name) => `<span>${escapeHtml(name)}</span>`).join("")}</div>` : ""}
+      ${unlockHtml}
       <strong class="detail-label">${escapeHtml(t("baseStats"))}</strong>
       <div class="entity-stat-grid">
         ${entityStat(t("health"), stats.health)}${entityStat(t("mana"), manaValue)}${entityStat(t("attackDamage"), stats.attackDamage)}${entityStat(t("armor"), stats.armor)}

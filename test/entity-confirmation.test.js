@@ -779,3 +779,124 @@ test("ReactLoop blocks repeated entity confirmation after period-ended clarifica
   assert.equal(decisionCalls, 3);
   assert.match(result.answer, /古典乐 · 锤石/);
 });
+
+test("ReactLoop blocks unnecessary season/version ask_user when seasonContextId is locked and exposes Set 19 unit unlock facts", async () => {
+  const { buildPbeLookupDetails } = await import("../src/data/communitydragon-entity-details.js");
+  const { createTftToolHandlers } = await import("../src/domain/tft/tool-handler-factory.js");
+
+  const pbeDetails = buildPbeLookupDetails({
+    _metadata: { set: "TFTSet19", patch: "pbe", release: "19.1.pbe", generated: "2026-12-01T00:00:00Z" },
+    units: [
+      {
+        apiName: "DA_Sona19",
+        name: "娑娜",
+        cost: 7,
+        shopUnit: true,
+        traits: ["音乐总监", "合奏"],
+        stats: { mana: 220, initialMana: 0, armor: 50, magicResist: 50, attackSpeed: 0.8, range: 10, critChance: 0.25 },
+        ability: { name: "客串：娑娜", desc: "释放音波。" },
+        unlock: {
+          levelRequired: 10,
+          manual_conditions: "【合奏】弈子在玩家对战期间【灵光一闪】20次。",
+          conditions: [{
+            apiName: "DA_Sona19_Unlock",
+            description: "【合奏】弈子在玩家对战期间【灵光一闪】<TFTCurveTable row=\"NumInspirations\"/>次。",
+            en_description: "Collab champions are inspired <TFTCurveTable row=\"NumInspirations\"/> times during player combat.",
+            text: "【合奏】弈子在玩家对战期间【灵光一闪】20次。",
+            curveValues: { NumInspirations: [[0, 20]] }
+          }]
+        }
+      },
+      {
+        apiName: "DA_Olaf19",
+        name: "奥拉夫",
+        cost: 1,
+        shopUnit: true,
+        traits: ["五杀乐队"],
+        stats: { hp: 700, mana: 60 },
+        ability: { name: "狂暴", desc: "提升攻速。" }
+      }
+    ],
+    traits: [{ apiName: "DA_Collab19", name: "合奏", type: "class", desc: "合奏效果", effects: [{ minUnits: 3, desc: "(3) 灵光一闪" }] }],
+    items: [{ apiName: "DA_GuinsoosRageblade", name: "鬼索的狂暴之刃", composition: [] }]
+  }, { tftSet: "TFTSet19", locale: "zh_cn" });
+
+  const sonaDetail = pbeDetails.units.get("DA_Sona19");
+  assert.equal(sonaDetail.unlock?.required, true);
+  assert.equal(sonaDetail.unlock?.levelRequired, 10);
+  assert.equal(sonaDetail.unlock?.summary, "【合奏】弈子在玩家对战期间【灵光一闪】20次。");
+  assert.equal(sonaDetail.unlock?.enSummary, "Collab champions are inspired 20 times during player combat.");
+  assert.equal(pbeDetails.units.get("DA_Olaf19").unlock, undefined);
+
+  const registry = new ToolRegistry(createStructuredToolDefinitions());
+  const toolExecutor = new ToolExecutor({ registry });
+  const tftHandlers = createTftToolHandlers({
+    seasonContext: { id: "set19-pbe", currentPatch: "current" },
+    loadOfficialEntityDetails: async () => pbeDetails
+  });
+  const unitDetailsHandler = tftHandlers.handlers?.unit_details ?? tftHandlers.unit_details;
+  const unitDetailsEv = await unitDetailsHandler({ apiName: "DA_Sona19" });
+  assert.equal(unitDetailsEv.facts.unlock?.levelRequired, 10);
+  assert.equal(unitDetailsEv.facts.unlock?.summary, "【合奏】弈子在玩家对战期间【灵光一闪】20次。");
+
+  const rejectedCodes = [];
+  let decisionCalls = 0;
+  let evidenceSeq = 0;
+  const loop = new ReactLoop({
+    registry,
+    toolExecutor,
+    decisionProvider: async () => {
+      decisionCalls += 1;
+      if (decisionCalls === 1) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "ask_user",
+            question: "请问你所说的娑娜是《云顶之弈》中的哪个版本的娑娜？需要明确具体的版本信息。",
+            missingFields: ["version"],
+            reasonCode: "missing_context"
+          }
+        };
+      }
+      if (decisionCalls === 2) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "call_tool",
+            tool: "unit_details",
+            arguments: { apiName: "DA_Sona19" },
+            purposeCode: "retrieve_entity_details"
+          }
+        };
+      }
+      return {
+        action: {
+          schemaVersion: "react-action.v1",
+          type: "finish",
+          answer: "在 S19 中，解锁娑娜需要达到 10 级，并让【合奏】弈子在玩家对战期间【灵光一闪】20 次。",
+          evidenceIds: ["ev-1"],
+          reasonCode: "sufficient_evidence",
+          narrative: null
+        }
+      };
+    },
+    handlers: {
+      unit_details: unitDetailsHandler
+    }
+  });
+
+  const result = await loop.run({
+    input: "如何解锁娑娜?",
+    seasonContextId: "set19-pbe"
+  }, {
+    createEvidenceId: () => `ev-${++evidenceSeq}`,
+    onEvent: (event) => {
+      if (event.type === "decision_rejected") rejectedCodes.push(event.data?.code);
+    }
+  });
+
+  assert.ok(rejectedCodes.includes("unnecessary_season_clarification"));
+  assert.equal(result.status, "completed");
+  assert.match(result.answer, /10 级/);
+  assert.match(result.answer, /灵光一闪/);
+});

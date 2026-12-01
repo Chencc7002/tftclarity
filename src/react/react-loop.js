@@ -362,6 +362,22 @@ function unnecessaryCompositionForUnitBuildErrors(action, request = {}, availabl
     : [];
 }
 
+function unnecessarySeasonClarificationErrors(action, request = {}) {
+  if (action?.type !== "ask_user") return [];
+  const lockedSeason = String(request.seasonContextId ?? "").trim();
+  if (!lockedSeason) return [];
+  const questionText = String(action.question ?? "");
+  const asksForSeasonOrVersion = (
+    /(?:哪个(?:赛季|版本)|哪(?:一)?个?赛季|不同赛季|明确.{0,8}(?:版本|赛季)|具体(?:的)?(?:版本|赛季)|确认.{0,6}(?:版本|赛季)|which\s+(?:season|set|patch|version)|specify.{0,16}(?:season|set|patch|version))/iu.test(questionText)
+    || (action.missingFields ?? []).some((field) => (
+      ["season", "set", "version", "patch", "seasonContextId", "gameVersion"].includes(String(field))
+    ))
+  );
+  return asksForSeasonOrVersion
+    ? [`season context is already locked by the server to ${lockedSeason}; do not ask the user which season or version`]
+    : [];
+}
+
 function isAssistantClarificationMessage(message) {
   if (!message || message.role !== "assistant") return false;
   if (message.status === "clarification_required" || message.clarification?.needsClarification === true) {
@@ -2033,6 +2049,26 @@ export class ReactLoop {
         });
         if (state.consecutiveNoProgress >= budget.maxConsecutiveNoProgress) {
           return terminateForNoProgress("unnecessary_equipment_item_clarification");
+        }
+        continue;
+      }
+
+      const seasonClarificationErrors = unnecessarySeasonClarificationErrors(action, request);
+      if (seasonClarificationErrors.length) {
+        state.recordObservation({
+          type: "decision_rejected",
+          actionType: "ask_user",
+          errors: seasonClarificationErrors,
+          repairInstruction: `The active TFT season/set is already locked by the server to "${request.seasonContextId}". NEVER ask the user which season, set, or version they mean, even if a champion existed in earlier TFT sets. Immediately resolve the requested entity in the active season via entity_catalog_query and then call unit_details / item_details / trait_details or the relevant statistics tool.`
+        }, { progress: false });
+        emit("decision_rejected", {
+          iteration: state.decisions.length,
+          code: "unnecessary_season_clarification",
+          errors: seasonClarificationErrors,
+          repairable: true
+        });
+        if (state.consecutiveNoProgress >= budget.maxConsecutiveNoProgress) {
+          return terminateForNoProgress("unnecessary_season_clarification");
         }
         continue;
       }

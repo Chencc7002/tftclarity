@@ -80,9 +80,16 @@ export function partialEvidenceSummary(entries = []) {
     if (["unit_details", "item_details", "trait_details"].includes(entry.toolName)
       && ["found", "partial"].includes(value.status)) {
       const label = name(value), facts = value.facts ?? {};
+      const unlockLabel = facts.unlock?.required
+        ? `解锁条件：${[
+          finite(facts.unlock.levelRequired) ? `需要${facts.unlock.levelRequired}级` : null,
+          text(facts.unlock.summary)
+        ].filter(Boolean).join("，")}`
+        : null;
       const details = entry.toolName === "unit_details"
         ? [finite(facts.cost) ? `${facts.cost}费` : null,
           list(facts.traits).map(name).filter(Boolean).join("、"),
+          unlockLabel,
           name(facts.ability) ? `技能：${name(facts.ability)}` : null]
         : [text(facts.description ?? facts.effect)];
       if (label) add(entry, `${label}：${details.filter(Boolean).join("；") || "已确认资料对象"}。`);

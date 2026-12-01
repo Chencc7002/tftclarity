@@ -134,9 +134,44 @@ function sourceRecord(options = {}) {
   };
 }
 
+function normalizeUnitUnlock(unlock) {
+  if (!unlock || typeof unlock !== "object") return null;
+  const levelRequired = finite(unlock.levelRequired);
+  const rawConditions = Array.isArray(unlock.conditions) ? unlock.conditions : [];
+  const conditions = rawConditions
+    .map((condition) => {
+      const zhText = (String(condition?.text ?? "").trim()
+        || renderLookupText(condition?.description, { curveValues: condition?.curveValues }))
+        .replace(/[ \t]{2,}/g, " ")
+        .trim();
+      const enText = renderLookupText(condition?.en_description, { curveValues: condition?.curveValues })
+        .replace(/[ \t]{2,}/g, " ")
+        .trim();
+      if (!zhText && !enText) return null;
+      return {
+        ...(condition?.apiName ? { apiName: String(condition.apiName) } : {}),
+        text: zhText || enText,
+        ...(enText ? { enText } : {})
+      };
+    })
+    .filter(Boolean);
+  const summary = String(unlock.manual_conditions ?? "").trim()
+    || conditions.map((entry) => entry.text).join(" / ");
+  const enSummary = conditions.map((entry) => entry.enText).filter(Boolean).join(" / ") || null;
+  if (!summary && (levelRequired === null || levelRequired <= 0)) return null;
+  return {
+    required: true,
+    ...(levelRequired !== null && levelRequired > 0 ? { levelRequired } : {}),
+    ...(summary ? { summary } : {}),
+    ...(enSummary ? { enSummary } : {}),
+    conditions
+  };
+}
+
 function lookupUnitDetail(apiName, lookup, source, row = null, channel = null) {
   const description = renderLookupText(lookup?.ability?.desc, lookup);
   const stats = lookup?.stats ?? {};
+  const unlock = normalizeUnitUnlock(lookup?.unlock);
   const rawPlannerCode = lookup?.code ?? row?.team_planner_code;
   const teamPlannerCode = (() => {
     if (rawPlannerCode === undefined || rawPlannerCode === null || rawPlannerCode === "") return null;
@@ -154,6 +189,7 @@ function lookupUnitDetail(apiName, lookup, source, row = null, channel = null) {
     apiName,
     ...(!row && lookup?.shopUnit === true ? { shopUnit: true } : {}),
     ...(teamPlannerCode ? { teamPlannerCode } : {}),
+    ...(unlock ? { unlock } : {}),
     name: row?.display_name ?? lookup?.name ?? apiName,
     cost: finite(row?.tier ?? lookup?.cost),
     role: Array.isArray(lookup?.roleTags) ? lookup.roleTags.map((tag) => String(tag).replace(/^Role\./, "")).join(" · ") : null,

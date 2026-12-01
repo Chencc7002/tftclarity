@@ -1866,6 +1866,12 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .entity-stat { min-width: 0; padding: 7px 8px; display: grid; gap: 3px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-soft); }
 .entity-stat span { color: var(--muted); font-size: 9px; }
 .entity-stat strong { color: var(--ink); font-size: 13px; }
+.unit-unlock-card { padding: 10px 12px; display: flex; align-items: flex-start; gap: 9px; border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 32%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--accent, #2563eb) 7%, var(--panel-soft)); }
+.unit-unlock-level { flex: 0 0 auto; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; color: var(--accent, #2563eb); background: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent); white-space: nowrap; }
+.unit-unlock-body { min-width: 0; flex: 1; display: grid; gap: 4px; }
+.unit-unlock-body p, .unit-unlock-or { margin: 0; color: var(--ink); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.unit-unlock-or { color: var(--muted); font-size: 11px; }
+.unit-unlock-list { margin: 0; padding-left: 16px; display: grid; gap: 3px; color: var(--ink); font-size: 12px; line-height: 1.55; }
 .ability-card { padding: 10px; display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 9px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-soft); }
 .ability-card .ability-icon { width: 42px; height: 42px; border-radius: 8px; }
 .ability-card > div, .ability-card > div > div { min-width: 0; display: grid; gap: 5px; }
