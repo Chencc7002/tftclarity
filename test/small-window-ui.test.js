@@ -1491,4 +1491,6 @@ test("comp cards expose team planner code copy, special-item carriers, and live 
   assert.match(i18n, /copyTeamCode:/);
   assert.match(i18n, /compEmblemRecommendations:/);
   assert.match(i18n, /compArtifactRecommendations:/);
+  assert.match(appJs, /function visibleUserWarnings\(/);
+  assert.match(ui("inline-entity-icons.js"), /\.comp-special-card/);
 });

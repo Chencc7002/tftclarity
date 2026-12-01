@@ -2009,6 +2009,12 @@ function renderCompRankings(data) {
   queueOpenCompDetailLoads();
 }
 
+function visibleUserWarnings(warnings) {
+  return [...new Set((Array.isArray(warnings) ? warnings : [])
+    .map((warning) => String(warning ?? "").trim())
+    .filter((warning) => warning && !/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/u.test(warning)))];
+}
+
 function compRankingsHtml(data, { initiallyOpen = true, grouped = false } = {}) {
   const references = data.references ?? [];
   const isTrendView = data.type === "comp_trends";
@@ -2048,7 +2054,7 @@ function compRankingsHtml(data, { initiallyOpen = true, grouped = false } = {}) 
         <small>${escapeHtml(compUpdatedLabel(data.source?.updatedAt))}</small>
       </div>
       ${renderCompPreferenceSummary(data)}
-      ${(data.warnings ?? []).map((warning) => `<div class="comp-warning">${escapeHtml(warning)}</div>`).join("")}
+      ${visibleUserWarnings(data.warnings).map((warning) => `<div class="comp-warning">${escapeHtml(warning)}</div>`).join("")}
       ${renderCompTrendNotice(data, [])}
       <div class="comp-footnote">${escapeHtml(data.source?.risk && !/metatft/iu.test(data.source.risk) ? data.source.risk : t("externalRisk"))}</div>${sourceAndRisk(data)}`;
   }
@@ -2065,7 +2071,7 @@ function compRankingsHtml(data, { initiallyOpen = true, grouped = false } = {}) 
       <small title="${escapeHtml(compRankLabel(data.query?.rankFilter))}">${t("rank")} ${escapeHtml(compRankLabel(data.query?.rankFilter))} · ${escapeHtml(compUpdatedLabel(data.source?.updatedAt))}</small>
     </div>
     ${renderCompPreferenceSummary(data)}
-    ${(data.warnings ?? []).map((warning) => `<div class="comp-warning">${escapeHtml(warning)}</div>`).join("")}
+    ${visibleUserWarnings(data.warnings).map((warning) => `<div class="comp-warning">${escapeHtml(warning)}</div>`).join("")}
     ${isTrendView ? renderCompTrendNotice(data, [...rising, ...falling]) : ""}
     ${isPopularView ? `<div class="popular-ranking-toolbar"><span>${t("popularCompSample", { value: 21 })}</span>${metricSwitch}</div>` : ""}
     ${isTrendView && rising.length ? `<section class="ranking-section improving-section"><h2>${t("risingComps")}</h2><p class="trend-method">${t("risingFormula")}</p>${renderCompCards(rising, "trend")}</section>` : ""}
@@ -2851,7 +2857,7 @@ function sourceCacheLabel(value, fallbackCache) {
 
 function sourceAndRisk(data) {
   const source = data.source ?? {};
-  const risks = [...new Set([...(source.risks ?? []), ...(data.answer?.warnings ?? [])])];
+  const risks = visibleUserWarnings([...(source.risks ?? []), ...(data.answer?.warnings ?? [])]);
   if (!risks.length) return "";
   return `
     <section class="source-risk"><div class="risk-line"><strong>${t("risk")}</strong> · ${risks.map(escapeHtml).join("；")}</div></section>
@@ -3227,7 +3233,7 @@ function renderCompAnalysis(data) {
     </section>
     ${target ? `<section class="ranking-section"><h2>${escapeHtml(t("compAnalysisTargetData"))}</h2>${renderCompCard(target, "avgPlacement", true)}</section>` : ""}
     <div class="comp-footnote">${escapeHtml(t("compAnalysisSources", { value: sourceTypes.join(" / ") || "unavailable" }))}</div>
-    ${(data.warnings ?? []).map((warning) => `<div class="comp-warning">${escapeHtml(warning)}</div>`).join("")}
+    ${visibleUserWarnings(data.warnings).map((warning) => `<div class="comp-warning">${escapeHtml(warning)}</div>`).join("")}
     ${sourceAndRisk(data)}
   `);
   queueOpenCompDetailLoads();
@@ -4900,7 +4906,7 @@ function renderSemanticNativeResult(data) {
         ${renderCompFormation(comp, data.formation, placedUnits)}
         ${renderCompAugments(augmentEntries)}
       </section>
-      ${(data.warnings ?? []).length ? `<div class="risk-line">${(data.warnings ?? []).map(escapeHtml).join("<br>")}</div>` : ""}
+      ${visibleUserWarnings(data.warnings).length ? `<div class="risk-line">${visibleUserWarnings(data.warnings).map(escapeHtml).join("<br>")}</div>` : ""}
     `);
     return;
   }
