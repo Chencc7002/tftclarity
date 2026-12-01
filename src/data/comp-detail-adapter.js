@@ -389,3 +389,172 @@ export function normalizeCompAugmentTiers(response, compId, options = {}) {
     source,
   };
 }
+
+const TEAM_PLANNER_SLOT_COUNT = 10;
+
+export function normalizeTeamPlannerUnitCode(value) {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value === "number") {
+    if (!Number.isInteger(value) || value <= 0 || value > 0xfff) return null;
+    return value.toString(16).padStart(3, "0");
+  }
+  const normalized = String(value).trim().toLowerCase();
+  if (!/^[0-9a-f]{1,3}$/u.test(normalized)) return null;
+  const parsed = Number.parseInt(normalized, 16);
+  if (!Number.isInteger(parsed) || parsed <= 0) return null;
+  return parsed.toString(16).padStart(3, "0");
+}
+
+/**
+ * Builds an official Riot TFT v2 Team Planner import string:
+ * `02` + 10 x 3-hex-char unit codes (empty slots padded with `000`) + set ID (e.g. `TFTSet19`).
+ */
+export function buildTeamPlannerCode(units, { catalog = null, entityDetails = null, tftSet = null } = {}) {
+  const normalizedSet = nullableString(tftSet ?? entityDetails?.meta?.season);
+  if (!normalizedSet || !/^TFTSet\d+(?:[A-Za-z0-9_-]+)?$/u.test(normalizedSet)) return null;
+  const apiNames = normalizeFinalUnitApiNames(units);
+  if (apiNames.length === 0) return null;
+
+  const codes = [];
+  const seenCodes = new Set();
+  for (const apiName of apiNames) {
+    const rawCode = catalog?.unitByApiName?.get?.(apiName)?.teamPlannerCode
+      ?? entityDetails?.units?.get?.(apiName)?.teamPlannerCode
+      ?? null;
+    const hex = normalizeTeamPlannerUnitCode(rawCode);
+    if (!hex || seenCodes.has(hex)) continue;
+    seenCodes.add(hex);
+    codes.push(hex);
+    if (codes.length >= TEAM_PLANNER_SLOT_COUNT) break;
+  }
+  if (codes.length === 0) return null;
+
+  while (codes.length < TEAM_PLANNER_SLOT_COUNT) {
+    codes.push("000");
+  }
+  return `02${codes.join("")}${normalizedSet}`;
+}
+
+function classifyCompSpecialItem(apiName, catalog) {
+  const category = String(catalog?.itemByApiName?.get?.(apiName)?.category ?? "").trim().toLowerCase();
+  if (category === "emblem") return "emblem";
+  if (category === "artifact") return "artifact";
+  if (/(?:^|_)(?:emblem|crest|crown)(?:$|_)/iu.test(apiName) && !/tacticians?/iu.test(apiName)) return "emblem";
+  if (/(?:^|_)artifact_/iu.test(apiName)) return "artifact";
+  return null;
+}
+
+function finiteNumber(value) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Extracts emblem and artifact recommendations along with top observed carriers
+ * from MetaTFT's `comp_details.results.itemNames` array.
+ */
+export function normalizeCompDetailsSpecialItems(response, options = {}) {
+  const source = buildSource({
+    endpoint: COMP_DETAIL_ENDPOINT,
+    response,
+    compId: options.compId,
+    clusterId: options.clusterId,
+  });
+  const results = asObject(asObject(response)?.results);
+  const rawItems = asArray(results?.itemNames);
+  const overallCount = finiteNumber(results?.overall?.count) ?? 0;
+  const overallAvg = finiteNumber(results?.overall?.avg);
+  if (rawItems.length === 0) {
+    return {
+      status: "unavailable",
+      emblems: [],
+      artifacts: [],
+      overallAvg,
+      overallGames: overallCount,
+      reasons: [{ code: "missing_comp_item_stats" }],
+      source,
+    };
+  }
+
+  const finalUnitSet = new Set(normalizeFinalUnitApiNames(options.finalUnits ?? []));
+  const minGames = Number(options.minGames ?? (overallCount > 0 && overallCount < 2000 ? 15 : 50));
+  const minCarrierGames = Number(options.minCarrierGames ?? (overallCount > 0 && overallCount < 2000 ? 5 : 15));
+  const maxEmblems = Math.max(1, Number(options.maxEmblems ?? 4));
+  const maxArtifacts = Math.max(1, Number(options.maxArtifacts ?? 4));
+  const maxCarriers = Math.max(1, Number(options.maxCarriers ?? 3));
+
+  const emblems = [];
+  const artifacts = [];
+
+  for (const row of rawItems) {
+    const apiName = nullableString(row?.itemNames ?? row?.item ?? row?.apiName);
+    if (!apiName) continue;
+    const kind = classifyCompSpecialItem(apiName, options.catalog);
+    if (!kind) continue;
+
+    const games = finiteNumber(row?.count) ?? 0;
+    const avgPlacement = finiteNumber(row?.avg);
+    const pickRate = finiteNumber(row?.pcnt);
+    if (games < minGames || avgPlacement === null) continue;
+
+    const rawCarriers = asArray(row?.units);
+    const carriers = rawCarriers
+      .map((entry) => {
+        const unitApiName = nullableString(entry?.units ?? entry?.unit ?? entry?.apiName);
+        const carrierGames = finiteNumber(entry?.count) ?? 0;
+        const carrierAvg = finiteNumber(entry?.avg);
+        const frequency = finiteNumber(entry?.item_pick);
+        const placeChange = finiteNumber(entry?.place_change);
+        if (!unitApiName || carrierAvg === null) return null;
+        if (carrierGames < minCarrierGames && (frequency === null || frequency < 0.05)) return null;
+        return {
+          apiName: unitApiName,
+          games: carrierGames,
+          avgPlacement: Number(carrierAvg.toFixed(2)),
+          placeChange: placeChange === null ? null : Number(placeChange.toFixed(2)),
+          frequency: frequency === null ? null : Number(frequency.toFixed(4)),
+          inFinalRoster: finalUnitSet.has(unitApiName),
+        };
+      })
+      .filter(Boolean)
+      .sort((left, right) => {
+        if (right.games !== left.games) return right.games - left.games;
+        return left.avgPlacement - right.avgPlacement;
+      })
+      .slice(0, maxCarriers);
+
+    const record = {
+      apiName,
+      kind,
+      games,
+      avgPlacement: Number(avgPlacement.toFixed(2)),
+      deltaFromComp: overallAvg === null ? null : Number((avgPlacement - overallAvg).toFixed(2)),
+      pickRate: pickRate === null ? null : Number(pickRate.toFixed(4)),
+      carriers,
+    };
+
+    if (kind === "emblem") emblems.push(record);
+    else artifacts.push(record);
+  }
+
+  const sortSpecialItems = (list) => list.sort((left, right) => {
+    const leftStrong = overallAvg === null || left.avgPlacement <= overallAvg + 0.15;
+    const rightStrong = overallAvg === null || right.avgPlacement <= overallAvg + 0.15;
+    if (leftStrong !== rightStrong) return leftStrong ? -1 : 1;
+    if (right.games !== left.games) return right.games - left.games;
+    return left.avgPlacement - right.avgPlacement;
+  });
+
+  const topEmblems = sortSpecialItems(emblems).slice(0, maxEmblems);
+  const topArtifacts = sortSpecialItems(artifacts).slice(0, maxArtifacts);
+
+  return {
+    status: topEmblems.length > 0 || topArtifacts.length > 0 ? "available" : "unavailable",
+    emblems: topEmblems,
+    artifacts: topArtifacts,
+    overallAvg: overallAvg === null ? null : Number(overallAvg.toFixed(2)),
+    overallGames: overallCount,
+    reasons: topEmblems.length > 0 || topArtifacts.length > 0 ? [] : [{ code: "no_matching_special_items" }],
+    source,
+  };
+}

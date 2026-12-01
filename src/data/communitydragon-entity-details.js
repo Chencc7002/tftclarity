@@ -137,9 +137,23 @@ function sourceRecord(options = {}) {
 function lookupUnitDetail(apiName, lookup, source, row = null, channel = null) {
   const description = renderLookupText(lookup?.ability?.desc, lookup);
   const stats = lookup?.stats ?? {};
+  const rawPlannerCode = lookup?.code ?? row?.team_planner_code;
+  const teamPlannerCode = (() => {
+    if (rawPlannerCode === undefined || rawPlannerCode === null || rawPlannerCode === "") return null;
+    if (typeof rawPlannerCode === "number") {
+      return Number.isInteger(rawPlannerCode) && rawPlannerCode > 0 && rawPlannerCode <= 0xfff
+        ? rawPlannerCode.toString(16).padStart(3, "0")
+        : null;
+    }
+    const normalized = String(rawPlannerCode).trim().toLowerCase();
+    if (!/^[0-9a-f]{1,3}$/u.test(normalized)) return null;
+    const parsed = Number.parseInt(normalized, 16);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed.toString(16).padStart(3, "0") : null;
+  })();
   return {
     apiName,
     ...(!row && lookup?.shopUnit === true ? { shopUnit: true } : {}),
+    ...(teamPlannerCode ? { teamPlannerCode } : {}),
     name: row?.display_name ?? lookup?.name ?? apiName,
     cost: finite(row?.tier ?? lookup?.cost),
     role: Array.isArray(lookup?.roleTags) ? lookup.roleTags.map((tag) => String(tag).replace(/^Role\./, "")).join(" · ") : null,

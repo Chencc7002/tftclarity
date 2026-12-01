@@ -1477,3 +1477,18 @@ test("dark mode uses consolidated semantic tokens, anti-flash bootstrap, topbar 
   assert.match(i18n, /themeToggleToDark:/);
   assert.match(i18n, /themeToggleToLight:/);
 });
+
+test("comp cards expose team planner code copy, special-item carriers, and live positioning fallback on expand", () => {
+  assert.match(appJs, /function copyTextToClipboard\(/);
+  assert.match(appJs, /function renderCompTeamCodeButton\(/);
+  assert.match(appJs, /data-copy-team-code=/);
+  assert.match(appJs, /function renderCompSpecialItems\(/);
+  assert.match(appJs, /data-comp-special-items/);
+  assert.match(appJs, /allowLiveFallback:\s*true/);
+  assert.match(styles, /\.comp-copy-code-btn\b/);
+  assert.match(styles, /\.comp-special-grid\b/);
+  assert.match(styles, /\.comp-carrier-chip\b/);
+  assert.match(i18n, /copyTeamCode:/);
+  assert.match(i18n, /compEmblemRecommendations:/);
+  assert.match(i18n, /compArtifactRecommendations:/);
+});

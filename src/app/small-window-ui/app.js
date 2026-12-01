@@ -1645,9 +1645,136 @@ function compDetailSourceLabel(source) {
   return [source?.provider, source?.endpoint].map((value) => String(value ?? "").trim()).filter(Boolean).join(" / ");
 }
 
+async function copyTextToClipboard(text) {
+  const value = String(text ?? "").trim();
+  if (!value) return false;
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      // Fall through to execCommand copy fallback (e.g. mobile Safari or non-focused document).
+    }
+  }
+  if (typeof document === "undefined") return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = value;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  textarea.select();
+  textarea.setSelectionRange(0, value.length);
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } catch {
+    copied = false;
+  } finally {
+    textarea.remove();
+  }
+  return copied;
+}
+
+function renderCompTeamCodeButton(code) {
+  const value = String(code ?? "").trim();
+  if (!value) return "";
+  return `<button type="button" class="comp-copy-code-btn" data-copy-team-code="${escapeHtml(value)}" title="${escapeHtml(value)}">
+    <svg class="comp-copy-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="9" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3.5 11H3a1.5 1.5 0 0 1-1.5-1.5v-6A1.5 1.5 0 0 1 3 2h5.5A1.5 1.5 0 0 1 10 3.5V4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+    <span data-copy-team-code-label>${escapeHtml(t("copyTeamCode"))}</span>
+  </button>`;
+}
+
+function availableSpecialItems(specialItems) {
+  const status = normalizedCompDetailStatus(specialItems?.status);
+  if (status === "unavailable" || status === "error" || status === "missing") {
+    return { emblems: [], artifacts: [] };
+  }
+  const clean = (entries) => (Array.isArray(entries) ? entries : []).filter(
+    (entry) => entry && typeof entry === "object" && (entry.apiName || entry.name)
+  );
+  return {
+    emblems: clean(specialItems?.emblems),
+    artifacts: clean(specialItems?.artifacts)
+  };
+}
+
+function renderCompSpecialItemGroup(comp, title, entries, kind) {
+  if (!entries.length) return "";
+  return `<section class="comp-special-group" data-special-kind="${escapeHtml(kind)}">
+    <h3>${escapeHtml(title)}</h3>
+    <div class="comp-special-grid">
+      ${entries.map((entry) => {
+        const itemLabel = localizedName(entry, entry.name ?? entry.apiName);
+        const avgText = hasNumericValue(entry.avgPlacement)
+          ? `${t("avgShort")} ${placement(entry.avgPlacement)}`
+          : "";
+        const pickText = hasNumericValue(entry.pickRate)
+          ? t("compSpecialItemPick", { value: rate(entry.pickRate) })
+          : "";
+        const strong = hasNumericValue(entry.deltaFromComp) && Number(entry.deltaFromComp) <= -0.15;
+        const carriers = (entry.carriers ?? []).slice(0, 3);
+        return `<article class="comp-special-card">
+          <div class="comp-special-head">
+            ${assetThumb(entry.iconUrl, itemLabel, "comp-special-item-icon", entry.fallbackIconUrl)}
+            <div class="comp-special-title">
+              <strong>${escapeHtml(itemLabel)}</strong>
+              <span class="comp-special-metrics">
+                ${avgText ? `<em class="comp-special-avg${strong ? " is-strong" : ""}">${escapeHtml(avgText)}</em>` : ""}
+                ${pickText ? `<small>${escapeHtml(pickText)}</small>` : ""}
+              </span>
+            </div>
+          </div>
+          ${carriers.length ? `<div class="comp-special-carriers">
+            <span class="comp-special-carrier-label">${escapeHtml(t("compSpecialItemCarriers"))}</span>
+            <div class="comp-carrier-list">
+              ${carriers.map((carrier) => {
+                const unitLabel = localizedName(carrier, carrier.name ?? carrier.apiName);
+                const carrierMeta = [
+                  hasNumericValue(carrier.avgPlacement) ? placement(carrier.avgPlacement) : null,
+                  hasNumericValue(carrier.frequency) ? rate(carrier.frequency) : null
+                ].filter(Boolean).join(" · ");
+                const queryLabel = t("queryCompUnit", {
+                  star: 2,
+                  unit: unitLabel,
+                  comp: localizedName(comp)
+                });
+                return `<button type="button" class="comp-carrier-chip comp-unit-query"
+                  data-comp-unit-query
+                  data-unit-api-name="${escapeHtml(carrier.apiName)}"
+                  data-unit-name="${escapeHtml(unitLabel)}"
+                  data-unit-star-level="2"
+                  title="${escapeHtml(queryLabel)}"
+                  aria-label="${escapeHtml(queryLabel)}">
+                  ${assetThumb(carrier.iconUrl, unitLabel, "comp-carrier-icon", carrier.fallbackIconUrl)}
+                  <span>${escapeHtml(unitLabel)}</span>
+                  ${carrierMeta ? `<small>${escapeHtml(carrierMeta)}</small>` : ""}
+                </button>`;
+              }).join("")}
+            </div>
+          </div>` : ""}
+        </article>`;
+      }).join("")}
+    </div>
+  </section>`;
+}
+
+function renderCompSpecialItems(comp, specialItems) {
+  const { emblems, artifacts } = availableSpecialItems(specialItems);
+  if (!emblems.length && !artifacts.length) return "";
+  return `<div class="comp-special-items" data-comp-special-items>
+    ${renderCompSpecialItemGroup(comp, t("compEmblemRecommendations"), emblems, "emblem")}
+    ${renderCompSpecialItemGroup(comp, t("compArtifactRecommendations"), artifacts, "artifact")}
+  </div>`;
+}
+
 function renderCompDetailContent(descriptor) {
-  const detailState = descriptor.embeddedDetail ?? state.compDetailCache.get(descriptor.key);
-  if (descriptor.embeddedDetail && !detailState.data) {
+  const cachedState = state.compDetailCache.get(descriptor.key);
+  const detailState = descriptor.embeddedDetail?.data
+    ? descriptor.embeddedDetail
+    : cachedState ?? descriptor.embeddedDetail;
+  if (descriptor.embeddedDetail && !detailState?.data && detailState?.status !== "loading" && detailState?.status !== "error") {
     return renderCompFormation(descriptor.comp, null, new Map());
   }
   if (!detailState || detailState.status === "loading") {
@@ -1658,11 +1785,16 @@ function renderCompDetailContent(descriptor) {
   }
   const detail = detailState.data ?? {};
   const placedUnits = positionedFormationUnits(descriptor.comp, detail.formation);
+  const specialItems = availableSpecialItems(detail.specialItems);
+  const hasSpecialItems = specialItems.emblems.length > 0 || specialItems.artifacts.length > 0;
   const augmentEntries = availableAugmentEntries(detail.augmentRecommendations);
-  if (!placedUnits.size && !augmentEntries.length) {
-    return `<div class="comp-detail-state" data-status="unavailable">${escapeHtml(t("compDetailUnavailable"))}</div>`;
+  const fallbackCopyAction = !descriptor.comp?.teamPlannerCode && detail.teamPlannerCode
+    ? `<div class="comp-detail-actions">${renderCompTeamCodeButton(detail.teamPlannerCode)}</div>`
+    : "";
+  if (!placedUnits.size && !hasSpecialItems && !augmentEntries.length) {
+    return `${fallbackCopyAction}<div class="comp-detail-state" data-status="unavailable">${escapeHtml(t("compDetailUnavailable"))}</div>`;
   }
-  return `${renderCompFormation(descriptor.comp, detail.formation, placedUnits)}${renderCompAugments(augmentEntries)}`;
+  return `${fallbackCopyAction}${renderCompFormation(descriptor.comp, detail.formation, placedUnits)}${renderCompSpecialItems(descriptor.comp, detail.specialItems)}${renderCompAugments(augmentEntries)}`;
 }
 
 function renderCompDetailPanel(descriptor) {
@@ -1680,10 +1812,11 @@ function updateCompDetailPanels(key) {
   }
 }
 
-async function loadCompDetail(descriptor, { retry = false } = {}) {
-  // ReAct cards render their own Ledger snapshot. Opening them must not fetch a
-  // different formation that the model never observed, or silently fill a gap.
-  if (descriptor.embeddedDetail) return;
+async function loadCompDetail(descriptor, { retry = false, allowLiveFallback = false } = {}) {
+  // Bound ReAct tactical snapshots render their own Ledger data without overriding it.
+  // When a ReAct comp card had no tactical snapshot in that turn, explicit UI expansion
+  // (`allowLiveFallback: true`) may fetch live /api/comp-details on demand.
+  if (descriptor.embeddedDetail && (!allowLiveFallback || descriptor.embeddedDetail.data)) return;
   const cached = state.compDetailCache.get(descriptor.key);
   if (!retry && (cached?.status === "ready" || cached?.status === "unavailable" || cached?.status === "loading")) return;
   if (state.compDetailRequests.has(descriptor.key)) return state.compDetailRequests.get(descriptor.key);
@@ -1710,9 +1843,11 @@ async function loadCompDetail(descriptor, { retry = false } = {}) {
       if (!response.ok || payload?.ok === false) throw new Error(payload?.error ?? `HTTP ${response.status}`);
       const detail = payload?.detail ?? payload?.data ?? payload ?? {};
       const hasFormation = positionedFormationUnits(descriptor.comp, detail.formation).size > 0;
+      const special = availableSpecialItems(detail.specialItems);
+      const hasSpecialItems = special.emblems.length > 0 || special.artifacts.length > 0;
       const hasAugments = availableAugmentEntries(detail.augmentRecommendations).length > 0;
       state.compDetailCache.set(descriptor.key, {
-        status: hasFormation || hasAugments ? "ready" : "unavailable",
+        status: hasFormation || hasSpecialItems || hasAugments ? "ready" : "unavailable",
         data: detail
       });
     } catch (error) {
@@ -1729,17 +1864,17 @@ async function loadCompDetail(descriptor, { retry = false } = {}) {
   return request;
 }
 
-function loadCompDetailForCard(card) {
+function loadCompDetailForCard(card, options = {}) {
   const key = card?.dataset?.compDetailKey;
   const descriptor = key ? state.compDetailDescriptors.get(key) : null;
   if (!descriptor) return;
-  return loadCompDetail(descriptor);
+  return loadCompDetail(descriptor, options);
 }
 
 function queueOpenCompDetailLoads() {
   queueMicrotask(() => {
     for (const card of resultContentEl.querySelectorAll(".comp-card[open][data-comp-detail-key]")) {
-      void loadCompDetailForCard(card);
+      void loadCompDetailForCard(card, { allowLiveFallback: true });
     }
   });
 }
@@ -1786,12 +1921,15 @@ function renderCompCard(comp, metricKey, initiallyOpen = false) {
         </div>
       </summary>
       <div class="comp-expanded">
-        <div class="comp-stat-line">
-          <span>${t("top4Short")} ${rate(comp.stats?.top4Rate)}</span>
-          <span>${t("winShort")} ${rate(comp.stats?.winRate)}</span>
-          <span>${t("winShareShort")} ${rate(comp.stats?.winShare)}</span>
-          <span>${t("avgShort")} ${placement(comp.stats?.avgPlacement)}</span>
-          <span>${t("appearanceShort")} ${rate(appearanceRate)}</span>
+        <div class="comp-stat-bar">
+          <div class="comp-stat-line">
+            <span>${t("top4Short")} ${rate(comp.stats?.top4Rate)}</span>
+            <span>${t("winShort")} ${rate(comp.stats?.winRate)}</span>
+            <span>${t("winShareShort")} ${rate(comp.stats?.winShare)}</span>
+            <span>${t("avgShort")} ${placement(comp.stats?.avgPlacement)}</span>
+            <span>${t("appearanceShort")} ${rate(appearanceRate)}</span>
+          </div>
+          ${renderCompTeamCodeButton(comp.teamPlannerCode)}
         </div>
         ${metricKey === "trend" || metricKey === "trendDown" ? `<div class="trend-model-line"><span>${escapeHtml(compTrendSourceLabel(comp))}</span><small>${t("trendWindow")}</small></div>` : ""}
         ${renderCompDetailPanel(detailDescriptor)}
@@ -5834,6 +5972,7 @@ function normalizeReactCompositionRankings(value) {
     compId: result.compositionRef?.compId ?? null,
     name: result.compositionRef?.name ?? result.compositionRef?.compId ?? "-",
     patch: result.compositionRef?.patch ?? value?.query?.patch ?? "current",
+    teamPlannerCode: result.teamPlannerCode ?? null,
     lowSample: Boolean(result.lowSample),
     units: (result.members ?? []).map((member) => ({
       apiName: member.apiName,
@@ -6580,12 +6719,28 @@ async function handleResultClick(event) {
     restorePreviousCompResult();
     return;
   }
+  const copyTeamCodeButton = event.target.closest("button[data-copy-team-code]");
+  if (copyTeamCodeButton) {
+    event.preventDefault();
+    event.stopPropagation();
+    const code = copyTeamCodeButton.dataset.copyTeamCode;
+    const labelEl = copyTeamCodeButton.querySelector("[data-copy-team-code-label]");
+    const copied = await copyTextToClipboard(code);
+    copyTeamCodeButton.classList.toggle("is-copied", copied);
+    if (labelEl) labelEl.textContent = copied ? t("teamCodeCopied") : t("teamCodeCopyFailed");
+    window.clearTimeout(Number(copyTeamCodeButton.dataset.copyResetTimer || 0));
+    copyTeamCodeButton.dataset.copyResetTimer = String(window.setTimeout(() => {
+      copyTeamCodeButton.classList.remove("is-copied");
+      if (labelEl) labelEl.textContent = t("copyTeamCode");
+    }, 2000));
+    return;
+  }
   const retryCompDetailButton = event.target.closest("button[data-retry-comp-detail]");
   if (retryCompDetailButton) {
     event.preventDefault();
     event.stopPropagation();
     const descriptor = state.compDetailDescriptors.get(retryCompDetailButton.dataset.compDetailKey);
-    if (descriptor) void loadCompDetail(descriptor, { retry: true });
+    if (descriptor) void loadCompDetail(descriptor, { retry: true, allowLiveFallback: true });
     return;
   }
   const compUnitTarget = event.target.closest("[data-comp-unit-query]");
@@ -6876,7 +7031,7 @@ resultContentEl.addEventListener("change", (event) => {
 resultContentEl.addEventListener("toggle", (event) => {
   const card = event.target;
   if (!card?.matches?.(".comp-card[open][data-comp-detail-key]")) return;
-  void loadCompDetailForCard(card);
+  void loadCompDetailForCard(card, { allowLiveFallback: true });
 }, true);
 mobileResultBackButton.addEventListener("click", returnToMobileChat);
 window.addEventListener("popstate", (event) => {

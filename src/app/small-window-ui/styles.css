@@ -1131,8 +1131,14 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .comp-summary-metric b { color: var(--star-indigo); font-size: 12px; }
 .comp-summary-metric span, .comp-source { color: var(--muted); font-size: 10px; }
 .comp-expanded { padding: 11px; display: grid; gap: 10px; border-top: 1px solid var(--line); background: var(--panel-elevated); }
+.comp-stat-bar { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; gap: 7px; }
 .comp-stat-line { display: grid; grid-template-columns: repeat(auto-fit, minmax(82px, 1fr)); gap: 6px; }
 .comp-stat-line span { min-width: 0; padding: 6px; border: 1px solid var(--line); border-radius: 7px; text-align: center; font-size: 10px; overflow-wrap: anywhere; }
+.comp-detail-actions { display: flex; justify-content: flex-end; }
+.comp-copy-code-btn { min-height: 30px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid color-mix(in srgb, var(--star-indigo) 36%, var(--line)); border-radius: 7px; color: var(--star-indigo); background: var(--star-indigo-soft); font-size: 10px; font-weight: 800; white-space: nowrap; cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease; }
+.comp-copy-code-btn:hover { border-color: var(--star-indigo); background: color-mix(in srgb, var(--star-indigo) 16%, var(--panel)); }
+.comp-copy-code-btn.is-copied { border-color: var(--ok); color: var(--ok); background: var(--ok-soft, rgba(22,163,74,.12)); }
+.comp-copy-icon { width: 13px; height: 13px; flex: 0 0 13px; }
 .full-unit-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
 .full-unit-grid .comp-unit { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: 3px 5px; }
 .full-unit-grid .comp-unit > .unit-icon { grid-row: 1 / span 2; }
@@ -1148,8 +1154,26 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .comp-detail-state[data-status="error"] { border-color: var(--danger-border); color: var(--danger); background: var(--danger-bg); }
 .comp-detail-state small { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
 .comp-detail-state button { width: fit-content; min-height: 28px; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--star-indigo) 40%, var(--line)); border-radius: 7px; color: var(--star-indigo); background: var(--panel); font-size: 10px; font-weight: 800; }
-.comp-formation, .comp-augment-recommendations { min-width: 0; display: grid; gap: 6px; }
-.comp-formation h3, .comp-augment-recommendations h3 { margin: 0; color: var(--ink); font-size: 11px; }
+.comp-formation, .comp-augment-recommendations, .comp-special-group { min-width: 0; display: grid; gap: 6px; }
+.comp-formation h3, .comp-augment-recommendations h3, .comp-special-group h3 { margin: 0; color: var(--ink); font-size: 11px; }
+.comp-special-items { min-width: 0; display: grid; gap: 9px; }
+.comp-special-grid { min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.comp-special-card { min-width: 0; padding: 7px 8px; display: grid; gap: 6px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); box-shadow: 0 2px 6px rgba(0,0,0,.05); }
+.comp-special-head { min-width: 0; display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: center; gap: 7px; }
+.comp-special-item-icon { width: 26px; height: 26px; flex-basis: 26px; border-radius: 6px; }
+.comp-special-title { min-width: 0; display: grid; gap: 2px; }
+.comp-special-title strong { min-width: 0; color: var(--ink); font-size: 11px; line-height: 1.25; overflow-wrap: anywhere; }
+.comp-special-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 9px; color: var(--muted); }
+.comp-special-avg { font-style: normal; font-weight: 800; color: var(--ink); }
+.comp-special-avg.is-strong { color: var(--ok); }
+.comp-special-carriers { min-width: 0; display: grid; gap: 4px; padding-top: 5px; border-top: 1px dashed var(--line); }
+.comp-special-carrier-label { color: var(--muted); font-size: 9px; font-weight: 700; }
+.comp-carrier-list { min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.comp-carrier-chip { min-width: 0; max-width: 100%; min-height: 24px; padding: 2px 6px 2px 3px; display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-soft); color: var(--ink); font-size: 9px; cursor: pointer; }
+.comp-carrier-chip:hover { border-color: color-mix(in srgb, var(--star-indigo) 45%, var(--line)); background: var(--star-indigo-soft); }
+.comp-carrier-chip span { font-weight: 700; white-space: nowrap; }
+.comp-carrier-chip small { color: var(--muted); font-size: 8.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.comp-carrier-icon { width: 17px; height: 17px; flex-basis: 17px; border-radius: 50%; }
 .comp-formation p { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.45; }
 .comp-hex-board { width: min(100%, 440px); margin: 0 auto; padding: 4px 7.2%; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px 1px; }
 .comp-hex-cell { position: relative; min-width: 0; aspect-ratio: 1.13; display: grid; place-items: center; clip-path: polygon(25% 2%, 75% 2%, 100% 50%, 75% 98%, 25% 98%, 0 50%); background: var(--hex-cell-bg); box-shadow: inset 0 0 0 1px var(--hex-cell-border); }
@@ -1636,9 +1660,12 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
   .patch-note-source { align-items: stretch; flex-direction: column; }.patch-note-source a { justify-content: center; }
   .candidate-row { grid-template-columns: 1fr; }.candidate-actions { justify-content: flex-start; }
   .full-unit-grid { grid-template-columns: 1fr; }
+  .comp-stat-bar { grid-template-columns: 1fr; }
+  .comp-copy-code-btn { width: 100%; min-height: 34px; font-size: 11px; }
   .comp-tactical-detail { padding: 8px; }
   .comp-hex-board { padding-inline: 7.2%; gap: 2px 0; }
   .comp-board-unit .board-unit-icon { width: clamp(18px, 7.1vw, 28px); height: clamp(18px, 7.1vw, 28px); flex-basis: clamp(18px, 7.1vw, 28px); }
+  .comp-special-grid { grid-template-columns: 1fr; }
   .comp-augment-list { grid-template-columns: 1fr; }
   .comp-augment-chip { grid-template-columns: 26px minmax(0, 1fr) auto; gap: 5px; }
   .comp-augment-chip .augment-icon { width: 26px; height: 26px; flex-basis: 26px; }

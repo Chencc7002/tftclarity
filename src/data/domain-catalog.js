@@ -83,6 +83,19 @@ function sourceLabel(seed, override, dynamicSource) {
   ]).join("+");
 }
 
+function normalizeTeamPlannerUnitCode(value) {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value === "number") {
+    if (!Number.isInteger(value) || value <= 0 || value > 0xfff) return null;
+    return value.toString(16).padStart(3, "0");
+  }
+  const normalized = String(value).trim().toLowerCase();
+  if (!/^[0-9a-f]{1,3}$/u.test(normalized)) return null;
+  const parsed = Number.parseInt(normalized, 16);
+  if (!Number.isInteger(parsed) || parsed <= 0) return null;
+  return parsed.toString(16).padStart(3, "0");
+}
+
 function unitRecord(apiName, options = {}, dynamicSource = null) {
   const seed = seedUnitByApiName.get(apiName);
   const override = unitAliasOverrideByApiName.get(apiName);
@@ -93,11 +106,13 @@ function unitRecord(apiName, options = {}, dynamicSource = null) {
   const metadata = unitMetadataResolver.resolveUnit(apiName);
   const cost = Number(lookup?.cost ?? metadata.cost ?? displayOverride?.cost);
   const providerSampleCount = Number(options.providerSampleCount);
+  const teamPlannerCode = normalizeTeamPlannerUnitCode(lookup?.code ?? lookup?.team_planner_code);
   return {
     apiName,
     canonicalApiName: lookup?.apiName ?? apiName,
     ...(Number.isFinite(providerSampleCount) && providerSampleCount > 0 ? { providerSampleCount } : {}),
     ...(Number.isFinite(cost) && cost > 0 ? { cost } : {}),
+    ...(teamPlannerCode ? { teamPlannerCode } : {}),
     zhName: displayOverride?.zhName ?? lookupName ?? override?.zhName ?? seed?.zhName ?? null,
     enName: displayOverride?.enName ?? null,
     aliases: compact([
@@ -145,6 +160,9 @@ function collapseEquivalentUnits(units) {
     byIdentity.set(identity, {
       ...preferred,
       canonicalApiName: preferred.canonicalApiName ?? fallback.canonicalApiName,
+      ...(preferred.teamPlannerCode ?? fallback.teamPlannerCode
+        ? { teamPlannerCode: preferred.teamPlannerCode ?? fallback.teamPlannerCode }
+        : {}),
       zhName: displayOverride?.zhName ?? existing.zhName ?? unit.zhName,
       enName: displayOverride?.enName ?? existing.enName ?? unit.enName,
       aliases: compact([

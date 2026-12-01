@@ -4,8 +4,10 @@ import test from "node:test";
 import {
   COMP_AUGMENT_TIERS_ENDPOINT,
   COMP_DETAIL_ENDPOINT,
+  buildTeamPlannerCode,
   normalizeCompAugmentTiers,
   normalizeCompDetailsPositioning,
+  normalizeCompDetailsSpecialItems,
 } from "../src/data/comp-detail-adapter.js";
 
 test("normalizes observed positioning only for the supplied final roster", () => {
@@ -164,4 +166,99 @@ test("makes missing comp augment tiers explicit", () => {
   assert.equal(result.status, "unavailable");
   assert.deepEqual(result.augments, []);
   assert.deepEqual(result.reasons, [{ code: "missing_comp_augment_tiers" }]);
+});
+
+test("buildTeamPlannerCode builds padded 10-slot Riot TFT v2 planner strings", () => {
+  const catalog = {
+    unitByApiName: new Map([
+      ["DA_Galio19", { teamPlannerCode: "400" }],
+      ["DA_Jhin19", { teamPlannerCode: "408" }],
+      ["DA_Thresh19", { teamPlannerCode: "432" }],
+    ]),
+  };
+  const code = buildTeamPlannerCode(
+    [{ apiName: "DA_Galio19" }, { apiName: "DA_Jhin19" }, { apiName: "DA_Thresh19" }, { apiName: "DA_Unknown" }],
+    { catalog, tftSet: "TFTSet19" },
+  );
+
+  assert.equal(code, "02400408432000000000000000000000TFTSet19");
+  assert.equal(code.length, 40);
+  assert.equal(buildTeamPlannerCode(["DA_Unknown"], { catalog, tftSet: "TFTSet19" }), null);
+  assert.equal(buildTeamPlannerCode(["DA_Galio19"], { catalog, tftSet: "" }), null);
+});
+
+test("normalizeCompDetailsSpecialItems extracts comp emblems, artifacts, and top carriers", () => {
+  const catalog = {
+    itemByApiName: new Map([
+      ["DA_Virtuosos19_Emblem", { category: "emblem" }],
+      ["DA_Hitmaker19_Emblem", { category: "emblem" }],
+      ["DA_Artifact_GoldCollector", { category: "artifact" }],
+      ["DA_GargoyleStoneplate", { category: "normal" }],
+    ]),
+  };
+  const result = normalizeCompDetailsSpecialItems(
+    {
+      results: {
+        overall: { count: 138946, avg: 3.81 },
+        itemNames: [
+          {
+            itemNames: "DA_GargoyleStoneplate",
+            count: 133299,
+            avg: 3.65,
+            pcnt: 0.959,
+            units: [{ units: "DA_Thresh19", count: 110689, avg: 3.56, item_pick: 0.83 }],
+          },
+          {
+            itemNames: "DA_Virtuosos19_Emblem",
+            count: 26440,
+            avg: 3.73,
+            pcnt: 0.1903,
+            units: [
+              { units: "DA_Mel19", count: 7062, avg: 3.69, place_change: 0.21, item_pick: 0.2671 },
+              { units: "DA_Smeech19", count: 4284, avg: 2.14, place_change: -0.19, item_pick: 0.162 },
+              { units: "DA_Galio19", count: 2252, avg: 4.4, place_change: 0.77, item_pick: 0.0852 },
+              { units: "DA_Lucian19", count: 1935, avg: 4.6, place_change: 0.99, item_pick: 0.0732 },
+            ],
+          },
+          {
+            itemNames: "DA_Artifact_GoldCollector",
+            count: 5958,
+            avg: 3.16,
+            pcnt: 0.0429,
+            units: [
+              { units: "DA_Jhin19", count: 5348, avg: 3.07, place_change: -0.61, item_pick: 0.8976 },
+              { units: "DA_TinyNoise", count: 4, avg: 2.0, place_change: -1.0, item_pick: 0.001 },
+            ],
+          },
+          {
+            itemNames: "DA_Hitmaker19_Emblem",
+            count: 12,
+            avg: 2.1,
+            pcnt: 0.0001,
+            units: [],
+          },
+        ],
+      },
+    },
+    {
+      compId: "429003",
+      clusterId: "429",
+      catalog,
+      finalUnits: ["DA_Jhin19", "DA_Mel19", "DA_Smeech19", "DA_Galio19"],
+    },
+  );
+
+  assert.equal(result.status, "available");
+  assert.equal(result.emblems.length, 1);
+  assert.equal(result.emblems[0].apiName, "DA_Virtuosos19_Emblem");
+  assert.equal(result.emblems[0].carriers.length, 3);
+  assert.deepEqual(
+    result.emblems[0].carriers.map((carrier) => carrier.apiName),
+    ["DA_Mel19", "DA_Smeech19", "DA_Galio19"],
+  );
+  assert.equal(result.artifacts.length, 1);
+  assert.equal(result.artifacts[0].apiName, "DA_Artifact_GoldCollector");
+  assert.equal(result.artifacts[0].carriers.length, 1);
+  assert.equal(result.artifacts[0].carriers[0].apiName, "DA_Jhin19");
+  assert.equal(result.artifacts[0].carriers[0].inFinalRoster, true);
 });

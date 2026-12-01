@@ -52,8 +52,10 @@ import {
   resolveBilibiliMcpConfig
 } from "../../services/bilibili/service.mjs";
 import {
+  buildTeamPlannerCode,
   normalizeCompAugmentTiers,
-  normalizeCompDetailsPositioning
+  normalizeCompDetailsPositioning,
+  normalizeCompDetailsSpecialItems
 } from "../data/comp-detail-adapter.js";
 import {
   AgentRuntime,
@@ -3338,10 +3340,12 @@ function serializeRecommendation(result, catalog, meta = {}) {
 }
 
 function serializeCompRankings(result, meta = {}, catalog = null, entityDetails = null) {
+  const tftSet = entityDetails?.meta?.season ?? meta?.tftSet ?? null;
   const serializeComp = (comp) => ({
       compId: comp.compId,
       name: comp.name,
       patch: comp.patch,
+      teamPlannerCode: comp.teamPlannerCode ?? buildTeamPlannerCode(comp.units, { catalog, entityDetails, tftSet }),
       lowSample: Boolean(comp.lowSample),
       contested: Boolean(comp.contested),
       units: (comp.units ?? []).map((unit) => ({
@@ -4086,6 +4090,11 @@ export async function queryCompositionRankings(toolInput, catalog, runtime, opti
   for (const result of resolution.results ?? []) {
     const detailCompId = String(result.source?.clusterId ?? "");
     const detailClusterId = String(result.source?.dataClusterId ?? resolution.source?.clusterId ?? "");
+    result.teamPlannerCode = buildTeamPlannerCode(result.members, {
+      catalog,
+      entityDetails: details,
+      tftSet: seasonContext?.source?.tftSet ?? details?.meta?.season ?? null
+    });
     result.tacticalDetailQueryPlan = {
       schemaVersion: "composition-tactical-detail-query.v1",
       status: /^\d{1,12}$/u.test(detailCompId) && /^\d{1,12}$/u.test(detailClusterId)
@@ -10032,6 +10041,43 @@ function decorateCompDetailAugments(augments, lookupResponse, updatedAt) {
   };
 }
 
+function decorateCompDetailSpecialItems(specialItems, catalog, entityDetails, updatedAt) {
+  const decorateEntry = (entry) => {
+    const catalogItem = catalog?.itemByApiName?.get?.(entry.apiName) ?? null;
+    const asset = ASSET_RESOLVER.resolveItem(entry.apiName);
+    const iconUrl = catalogItem?.iconUrl ?? catalogItem?.icon ?? asset.iconUrl ?? null;
+    return {
+      ...entry,
+      name: itemName(entry.apiName, catalog),
+      iconUrl,
+      fallbackIconUrl: asset.iconUrl && asset.iconUrl !== iconUrl
+        ? asset.iconUrl
+        : asset.fallbackIconUrl ?? null,
+      carriers: (entry.carriers ?? []).map((carrier) => {
+        const unitAsset = ASSET_RESOLVER.resolveUnit(carrier.apiName);
+        const unitIconUrl = resolvedUnitIconUrl(carrier.apiName, catalog, entityDetails);
+        return {
+          ...carrier,
+          name: compDetailUnitLabel(carrier.apiName, catalog),
+          iconUrl: unitIconUrl,
+          fallbackIconUrl: unitAsset.iconUrl && unitAsset.iconUrl !== unitIconUrl
+            ? unitAsset.iconUrl
+            : unitAsset.fallbackIconUrl ?? null
+        };
+      })
+    };
+  };
+  return {
+    ...specialItems,
+    emblems: (specialItems.emblems ?? []).map(decorateEntry),
+    artifacts: (specialItems.artifacts ?? []).map(decorateEntry),
+    source: {
+      ...specialItems.source,
+      updatedAt
+    }
+  };
+}
+
 async function createCompDetailPayload(input, runtime, seasonContext) {
   const catalog = catalogForCompDetail(runtime, seasonContext);
   const entityDetails = entityDetailsForCompDetail(runtime, seasonContext);
@@ -10054,10 +10100,27 @@ async function createCompDetailPayload(input, runtime, seasonContext) {
     compId: input.compId,
     clusterId: input.clusterId
   });
+  const normalizedSpecialItems = normalizeCompDetailsSpecialItems(detailResponse ?? {}, {
+    compId: input.compId,
+    clusterId: input.clusterId,
+    catalog,
+    finalUnits: input.units
+  });
   const normalizedAugments = normalizeCompAugmentTiers(augmentResponse ?? {}, input.compId, {
     clusterId: input.clusterId
   });
-  const tftSet = String(detailResponse?.tft_set ?? augmentResponse?.tft_set ?? "").trim();
+  const tftSet = String(
+    detailResponse?.tft_set
+    ?? augmentResponse?.tft_set
+    ?? seasonContext?.source?.tftSet
+    ?? entityDetails?.meta?.season
+    ?? ""
+  ).trim();
+  const teamPlannerCode = buildTeamPlannerCode(input.units, {
+    catalog,
+    entityDetails,
+    tftSet
+  });
   let lookupResponse = null;
   let lookupWarning = null;
   if (normalizedAugments.status === "available" && tftSet) {
@@ -10074,6 +10137,7 @@ async function createCompDetailPayload(input, runtime, seasonContext) {
     ...(lookupWarning ? [lookupWarning] : [])
   ];
   const formation = decorateCompDetailFormation(positioning, catalog, entityDetails, updatedAt);
+  const specialItems = decorateCompDetailSpecialItems(normalizedSpecialItems, catalog, entityDetails, updatedAt);
   const augmentRecommendations = decorateCompDetailAugments(normalizedAugments, lookupResponse, updatedAt);
 
   return {
@@ -10081,7 +10145,9 @@ async function createCompDetailPayload(input, runtime, seasonContext) {
     compId: input.compId,
     clusterId: input.clusterId,
     seasonContextId: seasonContext.id,
+    teamPlannerCode,
     formation,
+    specialItems,
     augmentRecommendations,
     source: {
       provider: "MetaTFT",
