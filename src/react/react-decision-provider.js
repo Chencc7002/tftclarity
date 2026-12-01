@@ -337,6 +337,26 @@ function trendSummaryGuidance(evidence = []) {
   ].join("\n") }];
 }
 
+const TRANSITION_GUIDANCE_QUERY_PATTERN = /(?:过渡|运营|打工|拉人口|升人口|上人口|节奏|d牌|搜牌|选秀|经济把控|前期怎么玩|怎么过渡|transition|early\s*board|leveling|reroll)/iu;
+
+function transitionGuideGuidance(question, messages = [], evidence = []) {
+  const hasTransitionEvidence = evidence.some((entry) => (
+    entry?.toolName === "composition_tactical_details"
+    && entry?.temporalStatus !== "historical"
+    && entry?.value?.transitionGuide
+  ));
+  const recentText = [
+    question,
+    ...(Array.isArray(messages) ? messages.slice(-4).map((message) => message?.content) : [])
+  ].map((value) => String(value ?? "")).join("\n");
+  if (!hasTransitionEvidence && !TRANSITION_GUIDANCE_QUERY_PATTERN.test(recentText)) return [];
+  return [{ role: "system", content: [
+    "composition-transition-guidance.v1",
+    "For composition transition, early boards, leveling pace, or reroll timing questions: resolve the composition with comps_rankings and call composition_tactical_details using its tacticalDetailQueryPlan. Never ask repeated narrowing questions about subtopics (such as early/mid/late or economy vs units) after the user already asked or confirmed.",
+    "Summarize transitionGuide concisely from observed earlyBoards (levels 4-7 and round win rates), levelingPace, rerollLevels, finalLevels, and firstCarousel. When the user only asks about transition, leveling, or economy (not positioning or augments), focus on transitionGuide and omit board-row positioning unless explicitly requested. Never invent turn-by-turn gold thresholds, loss-streak scripts, or live-game pivot decisions. If transitionGuide is unavailable or does not cover granular stage economy, briefly state that limitation and finish without further clarifying questions."
+  ].join("\n") }];
+}
+
 function intentAdvisoryGuidance(advisory) {
   if (!["jev-intent-control.v1", "jev-intent-dimensions.v2"].includes(advisory?.schemaVersion) || advisory?.authority !== "intent_hint_only") return [];
   return [{ role: "system", content: [
@@ -441,6 +461,7 @@ function reactDecisionMessages(
 
   messages.push(
     ...trendSummaryGuidance(state.evidence),
+    ...transitionGuideGuidance(state.question, state.messages, state.evidence),
     ...sampleReferenceGuidance(state.evidence),
     ...videoSummaryGuidance(state.evidence)
   );
@@ -475,6 +496,7 @@ function legacyReactDecisionMessages(
     ...confirmedEntityGuidance(legacyState.question, legacyState.bridgeContext),
     ...equipmentCategoryGuidance(legacyState.question, legacyState.bridgeContext, legacyState.messages),
     ...trendSummaryGuidance(legacyState.evidence),
+    ...transitionGuideGuidance(legacyState.question, legacyState.messages, legacyState.evidence),
     ...sampleReferenceGuidance(legacyState.evidence),
     ...quotedMetricGuidance(legacyState.evidence, legacyState.bridgeContext),
     ...videoSummaryGuidance(legacyState.evidence),

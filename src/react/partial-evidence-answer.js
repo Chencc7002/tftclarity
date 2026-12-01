@@ -108,7 +108,7 @@ export function buildPartialEvidenceAnswer(entries, { fallback = null, observati
   const limitations = [...summary.limitations, explanation];
   const toolLabels = { unit_builds: "英雄出装统计", unit_builds_batch: "成员出装统计",
     unit_details: "英雄详细资料", item_details: "装备属性与效果", item_details_batch: "装备属性与效果",
-    comps_rankings: "阵容统计", composition_tactical_details: "阵容站位与强化符文", semantic_search: "攻略与机制资料" };
+    comps_rankings: "阵容统计", composition_tactical_details: "阵容站位、过渡与强化符文", semantic_search: "攻略与机制资料" };
   const latest = new Map();
   for (const observation of observations) if (["tool_result", "tool_failed"].includes(observation.type)) latest.set(observation.tool, observation);
   for (const [tool, observation] of latest) if (observation.type === "tool_failed" && toolLabels[tool]) {

@@ -558,3 +558,174 @@ export function normalizeCompDetailsSpecialItems(response, options = {}) {
     source,
   };
 }
+
+const EARLY_TRANSITION_LEVELS = Object.freeze([4, 5, 6, 7]);
+
+function splitUnitList(value) {
+  return [...new Set(String(value ?? "")
+    .split("&")
+    .map((entry) => entry.trim())
+    .filter(Boolean))];
+}
+
+/**
+ * Extracts observed early transition boards (levels 4-7), final level
+ * distribution, common leveling pace, reroll distribution, and first-carousel
+ * component frequencies from MetaTFT's `comp_details.results` payload.
+ * Never infers live-game pivot instructions or missing stage economy thresholds.
+ */
+export function normalizeCompDetailsTransitionGuide(response, options = {}) {
+  const source = buildSource({
+    endpoint: COMP_DETAIL_ENDPOINT,
+    response,
+    compId: options.compId,
+    clusterId: options.clusterId,
+  });
+  const results = asObject(asObject(response)?.results);
+  if (!results) {
+    return {
+      status: "unavailable",
+      earlyBoards: [],
+      finalLevels: [],
+      levelingPace: [],
+      rerollLevels: [],
+      peakRerollLevel: null,
+      firstCarousel: [],
+      reasons: [{ code: "missing_comp_transition_stats" }],
+      source,
+    };
+  }
+
+  const maxBoardsPerLevel = Math.max(1, Number(options.maxBoardsPerLevel ?? 1));
+  const rawEarly = asObject(results.early_options);
+  const earlyBoards = [];
+  if (rawEarly) {
+    for (const level of EARLY_TRANSITION_LEVELS) {
+      const rows = asArray(rawEarly[String(level)])
+        .map((row) => {
+          const units = splitUnitList(row?.unit_list);
+          const games = finiteNumber(row?.count);
+          const roundWinRate = finiteNumber(row?.win);
+          const avgPlacement = finiteNumber(row?.avg);
+          if (!units.length || games === null || games <= 0) return null;
+          return {
+            level,
+            units,
+            games: Math.round(games),
+            roundWinRate: roundWinRate === null ? null : Number(roundWinRate.toFixed(4)),
+            avgPlacement: avgPlacement === null ? null : Number(avgPlacement.toFixed(2)),
+          };
+        })
+        .filter(Boolean)
+        .sort((left, right) => right.games - left.games || (right.roundWinRate ?? 0) - (left.roundWinRate ?? 0));
+      earlyBoards.push(...rows.slice(0, maxBoardsPerLevel));
+    }
+  }
+
+  const rawFinalLevels = asArray(results.final_levels)
+    .map((row) => {
+      const level = Number(row?.level);
+      const games = finiteNumber(row?.count);
+      const avgPlacement = finiteNumber(row?.avg);
+      if (!Number.isInteger(level) || level < 4 || level > 11 || games === null || games <= 0) return null;
+      return {
+        level,
+        games: Math.round(games),
+        avgPlacement: avgPlacement === null ? null : Number(avgPlacement.toFixed(2)),
+      };
+    })
+    .filter(Boolean);
+  const totalFinalGames = rawFinalLevels.reduce((sum, row) => sum + row.games, 0);
+  const finalLevels = totalFinalGames > 0
+    ? rawFinalLevels
+      .map((row) => ({
+        ...row,
+        share: Number((row.games / totalFinalGames).toFixed(4)),
+      }))
+      .filter((row) => row.share >= 0.02)
+      .sort((left, right) => left.level - right.level)
+    : [];
+
+  const levelStageMap = new Map();
+  for (const row of asArray(results.levels)) {
+    const level = Number(row?.level);
+    const games = finiteNumber(row?.count);
+    const stage = nullableString(row?.stage);
+    const round = nullableString(row?.round);
+    if (!Number.isInteger(level) || level < 4 || level > 9 || games === null || games <= 0 || !stage || !round) {
+      continue;
+    }
+    const existing = levelStageMap.get(level);
+    if (!existing || games > existing.games) {
+      levelStageMap.set(level, {
+        level,
+        commonStage: `${stage}-${round}`,
+        games: Math.round(games),
+      });
+    }
+  }
+  const levelingPace = [...levelStageMap.values()].sort((left, right) => left.level - right.level);
+
+  const rawRerolls = asObject(results.rerolls);
+  const allRerollLevels = [];
+  if (rawRerolls) {
+    for (const [key, row] of Object.entries(rawRerolls)) {
+      const level = Number(key);
+      if (!Number.isInteger(level) || level < 4 || level > 9) continue;
+      const rerolls = finiteNumber(row?.rerolls);
+      const matches = finiteNumber(row?.matches);
+      if (rerolls === null || matches === null || rerolls <= 0 || matches <= 0) continue;
+      allRerollLevels.push({
+        level,
+        matches: Math.round(matches),
+        rerollsPerMatch: Number((rerolls / matches).toFixed(1)),
+      });
+    }
+  }
+  const rerollLevels = allRerollLevels
+    .sort((left, right) => right.rerollsPerMatch - left.rerollsPerMatch || left.level - right.level)
+    .slice(0, 3);
+  const peakRerollLevel = rerollLevels[0]?.level ?? null;
+
+  const rawCarousel = asArray(results.first_carousel)
+    .map((row) => {
+      const apiName = nullableString(row?.items ?? row?.item ?? row?.apiName);
+      const games = finiteNumber(row?.count);
+      const avgPlacement = finiteNumber(row?.avg);
+      if (!apiName || games === null || games <= 0) return null;
+      return {
+        apiName,
+        games: Math.round(games),
+        avgPlacement: avgPlacement === null ? null : Number(avgPlacement.toFixed(2)),
+      };
+    })
+    .filter(Boolean);
+  const totalCarouselGames = rawCarousel.reduce((sum, row) => sum + row.games, 0);
+  const firstCarousel = totalCarouselGames > 0
+    ? rawCarousel
+      .map((row) => ({
+        ...row,
+        frequency: Number((row.games / totalCarouselGames).toFixed(4)),
+      }))
+      .sort((left, right) => right.games - left.games || (left.avgPlacement ?? 99) - (right.avgPlacement ?? 99))
+      .slice(0, 3)
+    : [];
+
+  const hasAny = earlyBoards.length > 0
+    || finalLevels.length > 0
+    || levelingPace.length > 0
+    || rerollLevels.length > 0
+    || firstCarousel.length > 0;
+
+  return {
+    status: hasAny ? "available" : "unavailable",
+    earlyBoards,
+    finalLevels,
+    levelingPace,
+    rerollLevels,
+    peakRerollLevel,
+    firstCarousel,
+    reasons: hasAny ? [] : [{ code: "missing_comp_transition_stats" }],
+    source,
+  };
+}

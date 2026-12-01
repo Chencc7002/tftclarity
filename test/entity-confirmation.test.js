@@ -539,3 +539,164 @@ test("ReactLoop rejects ask_user demanding a composition for a single-champion b
   assert.ok(rejectedCodes.includes("unnecessary_composition_clarification"));
   assert.equal(result.status, "completed");
 });
+
+test("ReactLoop blocks repeated ask_user narrowing after affirmative reply and fetches transitionGuide", async () => {
+  const registry = new ToolRegistry(createStructuredToolDefinitions());
+  const toolExecutor = new ToolExecutor({ registry });
+  const rejectedCodes = [];
+  let decisionCalls = 0;
+  let evidenceSeq = 0;
+
+  const loop = new ReactLoop({
+    registry,
+    toolExecutor,
+    decisionProvider: async () => {
+      decisionCalls += 1;
+      if (decisionCalls === 1) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "ask_user",
+            question: "请问你想了解「非主流·奇亚娜」阵容过渡运营的具体哪方面内容？比如前期过渡思路、经济把控还是英雄选择？",
+            missingFields: ["aspect"],
+            reasonCode: "missing_context"
+          }
+        };
+      }
+      if (decisionCalls === 2) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "call_tool",
+            tool: "comps_rankings",
+            arguments: { mention: "非主流·奇亚娜" },
+            purposeCode: "retrieve_current_statistics"
+          }
+        };
+      }
+      if (decisionCalls === 3) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "call_tool",
+            tool: "composition_tactical_details",
+            arguments: {
+              compositionId: "429009",
+              clusterId: "429",
+              units: ["TFT19_Qiyana"],
+              seasonContextId: "set19-pbe"
+            },
+            purposeCode: "retrieve_current_statistics"
+          }
+        };
+      }
+      return {
+        action: {
+          schemaVersion: "react-action.v1",
+          type: "finish",
+          answer: "前期4级常用洛+约里克+卡尔玛+芸阿娜过渡（回合胜率55.4%），主要在8级D牌成型。",
+          evidenceIds: ["ev-2"],
+          reasonCode: "sufficient_evidence",
+          narrative: null
+        }
+      };
+    },
+    handlers: {
+      comps_rankings: async () => ({
+        type: "comp_rankings",
+        source: "metatft",
+        updatedAt: "2026-12-01T00:00:00Z",
+        resolution: { status: "resolved", matchedCompId: "429009" },
+        results: [{
+          compId: "429009",
+          compositionRef: { compId: "429009", name: "非主流·奇亚娜" },
+          tacticalDetailQueryPlan: {
+            status: "ready",
+            compositionId: "429009",
+            clusterId: "429",
+            units: ["TFT19_Qiyana"],
+            seasonContextId: "set19-pbe"
+          }
+        }]
+      }),
+      composition_tactical_details: async () => ({
+        type: "composition_tactical_details",
+        source: "metatft",
+        updatedAt: "2026-12-01T00:00:00Z",
+        compId: "429009",
+        clusterId: "429",
+        seasonContextId: "set19-pbe",
+        formation: { status: "unavailable", units: [] },
+        augmentRecommendations: { status: "unavailable", tiers: [] },
+        transitionGuide: {
+          status: "available",
+          earlyBoards: [{
+            level: 4,
+            units: [{ apiName: "TFT19_Rakan", name: "洛" }],
+            games: 500,
+            roundWinRate: 0.554,
+            avgPlacement: 4.3
+          }],
+          finalLevels: [{ level: 8, games: 400, share: 0.48, avgPlacement: 3.8 }],
+          levelingPace: [{ level: 4, commonStage: "2-2", games: 500 }],
+          rerollLevels: [{ level: 8, matches: 400, rerollsPerMatch: 22.5 }],
+          peakRerollLevel: 8,
+          firstCarousel: []
+        }
+      })
+    }
+  });
+
+  const result = await loop.run({
+    input: "是的",
+    seasonContextId: "set19-pbe",
+    messages: [
+      { role: "user", content: "怎么过渡运营?" },
+      { role: "assistant", content: "你提到的「亚娜」可能是《云顶之弈》Set19中的「奇亚娜」，请问你想了解的是「非主流·奇亚娜」阵容的过渡运营相关内容吗？" }
+    ]
+  }, {
+    createEvidenceId: () => `ev-${++evidenceSeq}`,
+    onEvent: (event) => {
+      if (event.type === "decision_rejected") rejectedCodes.push(event.data?.code);
+    }
+  });
+
+  assert.ok(rejectedCodes.includes("clarification_loop_blocked"));
+  assert.equal(result.status, "completed");
+  assert.match(result.answer, /55\.4%/);
+});
+
+test("ReactLoop circuit-breaks stubborn repeated ask_user loops with a clear limitation answer", async () => {
+  const registry = new ToolRegistry(createStructuredToolDefinitions());
+  const toolExecutor = new ToolExecutor({ registry });
+  const loop = new ReactLoop({
+    registry,
+    toolExecutor,
+    decisionProvider: async () => ({
+      action: {
+        schemaVersion: "react-action.v1",
+        type: "ask_user",
+        question: "请问你想了解「非主流·奇亚娜」阵容中期经济把控的具体内容吗？",
+        missingFields: ["economy_detail"],
+        reasonCode: "missing_context"
+      }
+    }),
+    handlers: {}
+  });
+
+  const result = await loop.run({
+    input: "中期",
+    locale: "zh-CN",
+    messages: [
+      { role: "user", content: "经济把控" },
+      { role: "assistant", content: "请问你想了解「非主流·奇亚娜」阵容过渡运营的经济把控具体是前期、中期还是后期的内容呢？" },
+      { role: "user", content: "中期" }
+    ]
+  }, {
+    budget: { maxConsecutiveNoProgress: 2 }
+  });
+
+  assert.equal(result.status, "completed_with_warning");
+  assert.equal(result.terminationReason, "clarification_loop_blocked");
+  assert.match(result.answer, /不再继续追问/);
+});

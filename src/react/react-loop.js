@@ -362,6 +362,77 @@ function unnecessaryCompositionForUnitBuildErrors(action, request = {}, availabl
     : [];
 }
 
+function isAssistantClarificationMessage(message) {
+  if (!message || message.role !== "assistant") return false;
+  if (message.status === "clarification_required" || message.clarification?.needsClarification === true) {
+    return true;
+  }
+  const text = String(message.content ?? message.text ?? "").trim();
+  if (!text || text.length > 260) return false;
+  const endsWithQuestion = /[?？]\s*$/u.test(text);
+  return endsWithQuestion && /(?:请问|请确认|你想了解|具体哪方面|哪一方面|哪个版本|哪一个|哪套阵容|是否是|是不是|还是|具体内容|which|could you clarify|please confirm|do you mean)/iu.test(text);
+}
+
+function countConsecutivePriorClarifications(request = {}) {
+  const bridgeView = request.bridgeContext?.view ?? request.bridgeContext;
+  const hasPendingBridgeClarification = Boolean(bridgeView?.pendingClarification);
+  const messages = Array.isArray(request.messages) ? request.messages : [];
+  const currentInput = currentTurnUserText(request).trim();
+  let endIndex = messages.length - 1;
+  if (endIndex >= 0 && messages[endIndex]?.role === "user") {
+    const lastContent = String(messages[endIndex]?.content ?? messages[endIndex]?.text ?? "").trim();
+    if (!currentInput || lastContent === currentInput) endIndex -= 1;
+  }
+  let consecutive = 0;
+  for (let index = endIndex; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!message) continue;
+    if (message.role === "user") continue;
+    if (message.role === "assistant") {
+      if (isAssistantClarificationMessage(message)) {
+        consecutive += 1;
+        continue;
+      }
+      break;
+    }
+  }
+  return Math.max(consecutive, hasPendingBridgeClarification ? 1 : 0);
+}
+
+function isBroadOrAffirmativeUserReply(text) {
+  const normalized = String(text ?? "").normalize("NFKC").trim();
+  if (!normalized || normalized.length > 24) return false;
+  return /^(?:是(?:的|啊|呀|哦)?|对(?:的|啊|呀)?|嗯+|好(?:的|啊)?|行|可以|没错|确定|确认|都想知道|都要|全部|都可以|都说说|都讲讲|整体|大概|随便|都可以看看|yes|yeah|yep|all|both|everything|any|sure|ok|okay)[，,。.!！~～\s]*$/iu.test(normalized);
+}
+
+function hasCurrentTurnAmbiguousResolution(ledger) {
+  const entries = ledger.snapshot().entries.filter((entry) => entry.temporalStatus !== "historical");
+  return entries.some((entry) => {
+    if (entry.toolName === "entity_catalog_query") {
+      return (entry.value?.resolution?.requests ?? []).some((req) => req?.status === "ambiguous");
+    }
+    if (entry.toolName === "comps_rankings") {
+      return entry.value?.resolution?.status === "ambiguous";
+    }
+    return false;
+  });
+}
+
+function repeatedClarificationLoopErrors(action, request = {}, ledger) {
+  if (action?.type !== "ask_user") return [];
+  if (hasCurrentTurnAmbiguousResolution(ledger)) return [];
+  const priorClarifications = countConsecutivePriorClarifications(request);
+  if (priorClarifications < 1) return [];
+  const userText = currentTurnUserText(request);
+  const questionText = String(action.question ?? "");
+  const isSubtopicNarrowing = action.reasonCode === "missing_context"
+    && /(?:具体哪方面|哪一方面|具体内容|前期、中期还是后期|前期还是中期|中期还是后期|前期还是后期|哪部分|什么方面|specific aspect|which part|early.*mid.*late)/iu.test(questionText);
+  if (priorClarifications >= 2 || isBroadOrAffirmativeUserReply(userText) || isSubtopicNarrowing) {
+    return ["repeated ask_user clarification blocked after prior clarification turn"];
+  }
+  return [];
+}
+
 function deterministicStrategyVideoFallback(request, availableToolNames, ledger) {
   if (!availableToolNames.has("strategy_video_search")) return null;
   if (ledger.snapshot().entries.some((entry) => entry.temporalStatus !== "historical")) return null;
@@ -1681,14 +1752,23 @@ export class ReactLoop {
           ? "同一查询能力已连续失败，系统已停止继续调用该能力。"
           : reason === "tool_failure_circuit_open"
             ? "多个工具连续失败，系统已停止继续执行，避免无效重试。"
-            : reason === "runaway_loop_fuse"
-              ? "任务在较长的决策链中仍未形成可交付结论，系统已触发异常循环熔断。"
-              : "连续步骤没有产生新的有效证据或可交付结论，系统已停止继续执行。";
-      const fallback = buildPartialEvidenceAnswer(entries, {
-        fallback: available,
-        observations: state.observations,
-        explanation: `${stopExplanation}完整回答仍缺少经过校验的补充结论；以上信息仅覆盖本次已确认的部分。`
-      });
+            : reason === "clarification_loop_blocked"
+              ? "系统已拦截重复追问，避免在缺少对应统计工具或已确认上下文后继续循环反问。"
+              : reason === "runaway_loop_fuse"
+                ? "任务在较长的决策链中仍未形成可交付结论，系统已触发异常循环熔断。"
+                : "连续步骤没有产生新的有效证据或可交付结论，系统已停止继续执行。";
+      const fallback = reason === "clarification_loop_blocked" && entries.length === 0
+        ? {
+          answer: String(request.locale ?? "zh-CN").toLowerCase().startsWith("en")
+            ? "No further clarification will be asked. Current data tools do not directly cover that granular detail (such as turn-by-turn economy tactics). You can ask for a specific composition's early transition boards, leveling/reroll pace, positioning, augments, or a champion's item builds."
+            : "不再继续追问。当前数据工具暂未直接覆盖该细分问题（例如精细的对局阶段经济操作）；你可以直接指定具体阵容名称查看前期 4~7 级过渡、拉人口与 D 牌节奏、站位与强化符文，或查询具体英雄的出装数据。",
+          evidenceIds: []
+        }
+        : buildPartialEvidenceAnswer(entries, {
+          fallback: available,
+          observations: state.observations,
+          explanation: `${stopExplanation}完整回答仍缺少经过校验的补充结论；以上信息仅覆盖本次已确认的部分。`
+        });
       state.warn(reason);
       emit("answer", {
         answer: fallback.answer,
@@ -1973,6 +2053,26 @@ export class ReactLoop {
         });
         if (state.consecutiveNoProgress >= budget.maxConsecutiveNoProgress) {
           return terminateForNoProgress("redundant_entity_confirmation");
+        }
+        continue;
+      }
+
+      const clarificationLoopErrors = repeatedClarificationLoopErrors(action, request, ledger);
+      if (clarificationLoopErrors.length) {
+        state.recordObservation({
+          type: "decision_rejected",
+          actionType: "ask_user",
+          errors: clarificationLoopErrors,
+          repairInstruction: "Repeated ask_user clarification is blocked. Do NOT ask another narrowing or confirmation question. Immediately call the relevant available tool (for composition transition/leveling/reroll/positioning/augments, resolve via comps_rankings and call composition_tactical_details; for videos, call strategy_video_search if available). If no available tool covers the requested granular detail, finish immediately with reasonCode='insufficient_evidence' and clearly state the data limitation."
+        }, { progress: false });
+        emit("decision_rejected", {
+          iteration: state.decisions.length,
+          code: "clarification_loop_blocked",
+          errors: clarificationLoopErrors,
+          repairable: true
+        });
+        if (state.consecutiveNoProgress >= budget.maxConsecutiveNoProgress) {
+          return terminateForNoProgress("clarification_loop_blocked");
         }
         continue;
       }

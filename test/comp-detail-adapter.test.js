@@ -8,6 +8,7 @@ import {
   normalizeCompAugmentTiers,
   normalizeCompDetailsPositioning,
   normalizeCompDetailsSpecialItems,
+  normalizeCompDetailsTransitionGuide,
 } from "../src/data/comp-detail-adapter.js";
 
 test("normalizes observed positioning only for the supplied final roster", () => {
@@ -261,4 +262,72 @@ test("normalizeCompDetailsSpecialItems extracts comp emblems, artifacts, and top
   assert.equal(result.artifacts[0].carriers.length, 1);
   assert.equal(result.artifacts[0].carriers[0].apiName, "DA_Jhin19");
   assert.equal(result.artifacts[0].carriers[0].inFinalRoster, true);
+});
+
+test("normalizes observed early transition boards, leveling pace, rerolls, final levels, and first carousel", () => {
+  const result = normalizeCompDetailsTransitionGuide(
+    {
+      results: {
+        early_options: {
+          4: [
+            { unit_list: "TFT19_Rakan&TFT19_Yorick&TFT19_Karma&TFT19_Yunara", count: 820, avg: 4.32, win: 0.554 },
+            { unit_list: "TFT19_AltA&TFT19_AltB", count: 120, avg: 4.8, win: 0.45 },
+          ],
+          5: [
+            { unit_list: "TFT19_Rakan&TFT19_Yorick&TFT19_Karma&TFT19_Yunara&TFT19_MasterYi", count: 910, avg: 4.18, win: 0.625 },
+          ],
+          6: [
+            { unit_list: "TFT19_Yorick&TFT19_Karma&TFT19_Yunara&TFT19_MasterYi&TFT19_Vi&TFT19_Ahri", count: 1050, avg: 4.05, win: 0.629 },
+          ],
+          7: [
+            { unit_list: "TFT19_Yorick&TFT19_Karma&TFT19_Yunara&TFT19_MasterYi&TFT19_Vi&TFT19_Ahri&TFT19_Sivir", count: 780, avg: 3.92, win: 0.616 },
+          ],
+        },
+        final_levels: [
+          { level: "7", count: 27, avg: 5.5 },
+          { level: "8", count: 305, avg: 3.6 },
+          { level: "9", count: 476, avg: 2.5 },
+          { level: "10", count: 185, avg: 1.7 },
+          { level: "6", count: 7, avg: 7.4 },
+        ],
+        levels: [
+          { level: 4, stage: "2", round: "1", count: 400 },
+          { level: 4, stage: "2", round: "2", count: 1228 },
+          { level: 5, stage: "3", round: "1", count: 1308 },
+          { level: 8, stage: "4", round: "2", count: 980 },
+        ],
+        rerolls: {
+          6: { rerolls: 1200, matches: 400, count: 400 },
+          8: { rerolls: 9600, matches: 400, count: 400 },
+          9: { rerolls: 4400, matches: 200, count: 200 },
+        },
+        first_carousel: [
+          { items: "TFT_Item_BFSword", count: 450, avg: 3.91 },
+          { items: "TFT_Item_RecurveBow", count: 350, avg: 4.02 },
+          { items: "TFT_Item_SparringGloves", count: 200, avg: 4.15 },
+        ],
+      },
+    },
+    { compId: "429001", clusterId: "429" },
+  );
+
+  assert.equal(result.status, "available");
+  assert.deepEqual(result.earlyBoards.map((board) => board.level), [4, 5, 6, 7]);
+  assert.equal(result.earlyBoards[0].roundWinRate, 0.554);
+  assert.deepEqual(result.earlyBoards[0].units, ["TFT19_Rakan", "TFT19_Yorick", "TFT19_Karma", "TFT19_Yunara"]);
+  assert.deepEqual(result.finalLevels.map((row) => row.level), [7, 8, 9, 10]);
+  assert.equal(result.finalLevels[2].share, 0.476);
+  assert.deepEqual(result.levelingPace, [
+    { level: 4, commonStage: "2-2", games: 1228 },
+    { level: 5, commonStage: "3-1", games: 1308 },
+    { level: 8, commonStage: "4-2", games: 980 },
+  ]);
+  assert.equal(result.peakRerollLevel, 8);
+  assert.equal(result.rerollLevels[0].rerollsPerMatch, 24);
+  assert.equal(result.firstCarousel[0].apiName, "TFT_Item_BFSword");
+  assert.equal(result.firstCarousel[0].frequency, 0.45);
+
+  const empty = normalizeCompDetailsTransitionGuide({ results: {} }, { compId: "429001", clusterId: "429" });
+  assert.equal(empty.status, "unavailable");
+  assert.deepEqual(empty.earlyBoards, []);
 });

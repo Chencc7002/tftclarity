@@ -55,7 +55,8 @@ import {
   buildTeamPlannerCode,
   normalizeCompAugmentTiers,
   normalizeCompDetailsPositioning,
-  normalizeCompDetailsSpecialItems
+  normalizeCompDetailsSpecialItems,
+  normalizeCompDetailsTransitionGuide
 } from "../data/comp-detail-adapter.js";
 import {
   AgentRuntime,
@@ -10078,6 +10079,27 @@ function decorateCompDetailSpecialItems(specialItems, catalog, entityDetails, up
   };
 }
 
+function decorateCompDetailTransitionGuide(transitionGuide, catalog, updatedAt) {
+  return {
+    ...transitionGuide,
+    earlyBoards: (transitionGuide.earlyBoards ?? []).map((board) => ({
+      ...board,
+      units: (board.units ?? []).map((apiName) => ({
+        apiName,
+        name: compDetailUnitLabel(apiName, catalog)
+      }))
+    })),
+    firstCarousel: (transitionGuide.firstCarousel ?? []).map((entry) => ({
+      ...entry,
+      name: itemName(entry.apiName, catalog)
+    })),
+    source: {
+      ...transitionGuide.source,
+      updatedAt
+    }
+  };
+}
+
 async function createCompDetailPayload(input, runtime, seasonContext) {
   const catalog = catalogForCompDetail(runtime, seasonContext);
   const entityDetails = entityDetailsForCompDetail(runtime, seasonContext);
@@ -10105,6 +10127,10 @@ async function createCompDetailPayload(input, runtime, seasonContext) {
     clusterId: input.clusterId,
     catalog,
     finalUnits: input.units
+  });
+  const normalizedTransitionGuide = normalizeCompDetailsTransitionGuide(detailResponse ?? {}, {
+    compId: input.compId,
+    clusterId: input.clusterId
   });
   const normalizedAugments = normalizeCompAugmentTiers(augmentResponse ?? {}, input.compId, {
     clusterId: input.clusterId
@@ -10138,6 +10164,7 @@ async function createCompDetailPayload(input, runtime, seasonContext) {
   ];
   const formation = decorateCompDetailFormation(positioning, catalog, entityDetails, updatedAt);
   const specialItems = decorateCompDetailSpecialItems(normalizedSpecialItems, catalog, entityDetails, updatedAt);
+  const transitionGuide = decorateCompDetailTransitionGuide(normalizedTransitionGuide, catalog, updatedAt);
   const augmentRecommendations = decorateCompDetailAugments(normalizedAugments, lookupResponse, updatedAt);
 
   return {
@@ -10148,6 +10175,7 @@ async function createCompDetailPayload(input, runtime, seasonContext) {
     teamPlannerCode,
     formation,
     specialItems,
+    transitionGuide,
     augmentRecommendations,
     source: {
       provider: "MetaTFT",
