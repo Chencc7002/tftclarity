@@ -990,4 +990,22 @@ test("validateConclusionOutput allows practicalPreference recommendation with sa
   }), closeEvidence, { catalog });
   assert.equal(missingCloseNotice.valid, false);
   assert.ok(missingCloseNotice.errors.some((error) => /must note that metrics are close/u.test(error)));
+
+  const indecisiveHeadline = validateConclusionOutput(baseComparisonOutput({
+    headline: "羊刀与无尽前四率差距过小，无法稳定判定哪件更优",
+    summary: "两件装备差距接近，不强行选边。"
+  }), closeEvidence, { catalog });
+  assert.equal(indecisiveHeadline.valid, false);
+  assert.ok(indecisiveHeadline.errors.some((error) => /practical preference must recommend 羊刀 in headline/u.test(error)));
+
+  // Also verify evidence_pack.v2 shape where comparison lives under derivedSignals.comparison
+  const v2PackEvidence = {
+    ...closeEvidence,
+    comparison: undefined,
+    derivedSignals: {
+      comparison: closeEvidence.comparison
+    }
+  };
+  const v2Passed = validateConclusionOutput(baseComparisonOutput(), v2PackEvidence, { catalog });
+  assert.equal(v2Passed.valid, true, JSON.stringify(v2Passed.errors));
 });

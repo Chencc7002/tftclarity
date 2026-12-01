@@ -145,8 +145,8 @@ const RAW_SPECS = [
   }),
   spec({
     id: "unit_item_comparison.default", intent: "unit_item_comparison",
-    version: 2,
-    prompt: prompt("unit-item-comparison", "unit-item-comparison.v2", "unit-item-comparison.md"),
+    version: 3,
+    prompt: prompt("unit-item-comparison", "unit-item-comparison.v3", "unit-item-comparison.md"),
     requiredAnswerDimensions: ["comparison_result", "comparison_metrics", "sample_risk"],
     requiredEvidence: {
       comparison_result: ["comparison_options", "winner"],

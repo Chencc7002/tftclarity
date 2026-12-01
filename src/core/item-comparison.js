@@ -174,7 +174,11 @@ function decisionFor(entries, details, config) {
     ?? DEFAULT_MATERIAL_THRESHOLDS[primaryMetric]);
   if (!Number.isFinite(delta) || delta < threshold) {
     const practicalPreference = computePracticalPreference(entries, config);
-    warnings.push(`主指标差距未达到实质阈值 ${threshold}`);
+    if (practicalPreference) {
+      warnings.push(`主指标差距未达到实质阈值 ${threshold}，但领先候选拥有约 ${practicalPreference.sampleRatio.toFixed(1)} 倍主流互斥样本验证且多项核心指标同向小优`);
+    } else {
+      warnings.push(`主指标差距未达到实质阈值 ${threshold}`);
+    }
     return { winner: null, delta, confidence: "close", reason: "difference_too_small", practicalPreference, warnings };
   }
 

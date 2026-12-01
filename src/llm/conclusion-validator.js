@@ -330,6 +330,12 @@ function collectEntityCopyCounts(record, output) {
   return output;
 }
 
+function comparisonPracticalPreference(evidence) {
+  return evidence?.comparison?.decision?.practicalPreference
+    ?? evidence?.derivedSignals?.comparison?.decision?.practicalPreference
+    ?? null;
+}
+
 function allowedNumericValues(records, evidence) {
   const values = new Set();
   for (const record of records) {
@@ -342,7 +348,7 @@ function allowedNumericValues(records, evidence) {
   collectNumericValues(evidence?.query, values);
   const days = Number(evidence?.query?.days);
   if (Number.isFinite(days) && days > 0) values.add(days * 24);
-  const sampleRatio = Number(evidence?.comparison?.decision?.practicalPreference?.sampleRatio);
+  const sampleRatio = Number(comparisonPracticalPreference(evidence)?.sampleRatio);
   const comparedCount = [...records].filter((record) => String(record?.evidenceId ?? "").startsWith("comparison:")).length;
   if (Number.isFinite(sampleRatio) && sampleRatio > 0 && comparedCount >= 2) {
     values.add(sampleRatio);
@@ -1197,7 +1203,7 @@ function categoryForError(message) {
   if (/omits displayed evidence/u.test(value)) return "missing_coverage";
   if (/risk notice|freshness risk/u.test(value)) return "missing_risk_notice";
   if (/absolute or causal/u.test(value)) return "unsupported_causal_claim";
-  if (/core-item claim|non-core item|locked item|locked condition|priority claim|item-mechanism claim|role claim|forbidden equipment-planning|build-completion conclusion|cannot claim a winner|must note that metrics are close|stable evidence cannot|must discuss/u.test(value)) return "analysis_boundary";
+  if (/core-item claim|non-core item|locked item|locked condition|priority claim|item-mechanism claim|role claim|forbidden equipment-planning|build-completion conclusion|cannot claim a winner|must note that metrics are close|practical preference must recommend|stable evidence cannot|must discuss/u.test(value)) return "analysis_boundary";
   return "format_error";
 }
 
@@ -1847,9 +1853,19 @@ export function validateConclusionOutput(rawValue, evidence, options = {}) {
   if (evidence?.generationRules?.mustAvoidWinnerClaim && WINNER_CLAIM.test(combined)) {
     errors.push("unresolved comparison cannot claim a winner");
   }
-  if (evidence?.generationRules?.mustAcknowledgeCloseMetrics
-    && !/(?:接近|相近|差距(?:较|很)?小|差距不大|小幅|微弱|小优|平替|都能用|均可|未达(?:到)?实质)/u.test(combined)) {
-    errors.push("close comparison with practical preference must note that metrics are close");
+  if (evidence?.generationRules?.mustAcknowledgeCloseMetrics) {
+    if (!/(?:接近|相近|差距(?:较|很)?小|差距不大|小幅|微弱|小优|平替|都能用|均可|未达(?:到)?实质)/u.test(combined)) {
+      errors.push("close comparison with practical preference must note that metrics are close");
+    }
+    const pref = comparisonPracticalPreference(evidence);
+    const prefName = String(pref?.itemName ?? "").trim();
+    const leadText = [headline, summary].filter(Boolean).join("\n");
+    const indecisiveLead = /(?:无法稳定判定|无法判定(?:谁更强|哪件更优|优劣)?|不能判定|暂不判断胜者|不强行选边)/u.test(leadText);
+    const statesPracticalLean = /(?:优先|首选|倾向|更推荐|推荐|小优)/u.test(headline)
+      && (!prefName || headline.includes(prefName));
+    if (indecisiveLead || !statesPracticalLean) {
+      errors.push(`close comparison with practical preference must recommend ${prefName || "the preferred option"} in headline instead of claiming unable to determine`);
+    }
   }
   if (evidence?.generationRules?.mustUseStandardizedTrendImprovement) {
     if (!/(?:提升|改善)/u.test(combined)) errors.push("comp-trend conclusion must discuss standardized placement improvement");
