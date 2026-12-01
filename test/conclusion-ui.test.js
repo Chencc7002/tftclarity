@@ -19,6 +19,7 @@ test("small-window exposes conclusion controls, status, card, and independent fe
   assert.match(css, /\.generated-conclusion/u);
   assert.match(css, /\.feedback-reasons\[hidden\]/u);
   assert.match(css, /@media \(max-width: 519px\)[\s\S]*\.conclusion-footer/u);
+  assert.doesNotMatch(app, /conclusion\.model|conclusion\.latencyMs/u);
 });
 
 test("equipment conclusions render three ordered responsive sections without a data-notice card", () => {
