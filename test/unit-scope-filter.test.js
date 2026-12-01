@@ -304,6 +304,7 @@ test("ReAct tool schemas and frontend UI expose shared unit scope filter across 
   assert.match(appJs, /loadUnitScopeCatalog/);
   assert.match(appJs, /key === "excludeUnits" \|\| value\.length > 0/);
   // Typing only refreshes the result list so mobile IME composition is never interrupted.
+  assert.match(filterJs, /searchAliases/);
   assert.match(filterJs, /refreshPickerResults/);
   assert.match(filterJs, /compositionstart/);
   assert.match(filterJs, /compositionend/);

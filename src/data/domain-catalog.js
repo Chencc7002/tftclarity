@@ -17,12 +17,111 @@ const seedTraitByFilterId = new Map(TRAITS.map((trait) => [trait.filterId, trait
 const seedTraitByApiName = new Map(TRAITS.map((trait) => [trait.apiName, trait]));
 const unitMetadataResolver = createAssetResolver();
 const UNIT_TOKEN_ALIASES = new Map([
-  ["kayle", ["天使"]]
+  ["ahri", ["狐狸", "九尾妖狐"]],
+  ["amumu", ["木木", "殇之木乃伊"]],
+  ["ashe", ["寒冰", "寒冰射手"]],
+  ["baronnashor", ["大龙", "男爵", "baron"]],
+  ["camille", ["青钢影"]],
+  ["drmundo", ["蒙多", "祖安狂人", "mundo"]],
+  ["evelynn", ["寡妇", "痛苦之拥"]],
+  ["janna", ["风女", "风暴之怒"]],
+  ["jax", ["武器大师"]],
+  ["jinx", ["金克斯", "暴走萝莉"]],
+  ["karthus", ["死歌", "死亡颂唱者"]],
+  ["katarina", ["卡特", "不祥之刃"]],
+  ["kayle", ["天使", "正义天使"]],
+  ["ksante", ["老黑", "纳祖芒荣耀", "ksante", "k'sante"]],
+  ["leesin", ["盲僧", "瞎子", "lee sin", "leesin"]],
+  ["lucian", ["奥巴马", "圣枪游侠"]],
+  ["lux", ["光辉", "光辉女郎"]],
+  ["malzahar", ["蚂蚱", "虚空先知"]],
+  ["qiyana", ["琪亚娜"]],
+  ["renataglasc", ["烈娜塔", "炼金男爵", "renata"]],
+  ["renekton", ["鳄鱼", "荒漠屠夫"]],
+  ["seraphine", ["芬妮", "萨勒芬妮", "星籁歌姬", "seraphine"]],
+  ["sett", ["腕豪"]],
+  ["shyvana", ["龙女", "龙血武姬"]],
+  ["sivir", ["轮子妈", "战争女神"]],
+  ["soraka", ["奶妈", "众星之子"]],
+  ["swain", ["乌鸦", "诺克萨斯统领"]],
+  ["taliyah", ["岩雀"]],
+  ["taric", ["宝石", "瓦洛兰之盾"]],
+  ["vayne", ["vn", "暗夜猎手"]],
+  ["viego", ["破败王", "破败之王"]],
+  ["vladimir", ["吸血鬼", "猩红收割者"]],
+  ["wukong", ["猴子", "悟空", "齐天大圣"]],
+  ["yasuo", ["风男", "疾风剑豪"]],
+  ["yuumi", ["猫咪", "魔法猫咪"]],
+  ["ziggs", ["炸弹人", "爆破鬼才"]]
 ]);
 
 function compact(values) {
   return [...new Set(values.filter(Boolean))];
 }
+
+function isOpaqueApiAlias(value) {
+  return /^(?:TFT\d*_|DA_)/i.test(String(value ?? "").trim());
+}
+
+export function championAliasToken(apiName) {
+  const raw = String(apiName ?? "").trim();
+  if (!raw) return "";
+  return raw
+    .replace(/^DA_(?:\d+_)?/i, "")
+    .replace(/^TFT\d*_/i, "")
+    .replace(/_(?:AD|AP|Base|Indie|Superstar|RisingStar|Small)$/i, "")
+    .replace(/(?:KDA|_?TrueDamage)\d+$/i, "")
+    .replace(/\d+$/i, "")
+    .replace(/_[0-9]+$/i, "")
+    .replace(/Small$/i, "")
+    .trim()
+    .toLowerCase();
+}
+
+function buildInheritedUnitAliasMaps() {
+  const aliasesByToken = new Map();
+  const fuzzyAliasesByToken = new Map();
+
+  function add(map, token, values) {
+    if (!token) return;
+    let bucket = map.get(token);
+    if (!bucket) {
+      bucket = new Set();
+      map.set(token, bucket);
+    }
+    for (const value of values ?? []) {
+      const cleaned = String(value ?? "").trim();
+      if (!cleaned || isOpaqueApiAlias(cleaned)) continue;
+      bucket.add(cleaned);
+    }
+  }
+
+  for (const [token, aliases] of UNIT_TOKEN_ALIASES.entries()) {
+    add(aliasesByToken, token, aliases);
+  }
+  for (const source of [
+    UNITS,
+    unitAliasOverrideByApiName.values(),
+    unitDisplayOverrideByApiName.values()
+  ]) {
+    for (const entry of source) {
+      const token = championAliasToken(entry?.apiName);
+      if (!token) continue;
+      add(aliasesByToken, token, [entry.zhName, entry.enName, ...(entry.aliases ?? [])]);
+      add(fuzzyAliasesByToken, token, entry.fuzzyAliases ?? []);
+    }
+  }
+
+  return {
+    aliasesByToken: new Map([...aliasesByToken.entries()].map(([token, values]) => [token, [...values]])),
+    fuzzyAliasesByToken: new Map([...fuzzyAliasesByToken.entries()].map(([token, values]) => [token, [...values]]))
+  };
+}
+
+const {
+  aliasesByToken: inheritedUnitAliasesByToken,
+  fuzzyAliasesByToken: inheritedUnitFuzzyAliasesByToken
+} = buildInheritedUnitAliasMaps();
 
 function listFromApiValue(value) {
   if (!value) return [];
@@ -35,7 +134,7 @@ function listFromApiValue(value) {
 
 function apiToken(apiName) {
   return String(apiName ?? "")
-    .replace(/^DA_(?:18_)?/, "")
+    .replace(/^DA_(?:\d+_)?/, "")
     .replace(/^TFT\d*_/, "")
     .replace(/_[0-9]+$/, "");
 }
@@ -103,6 +202,7 @@ function unitRecord(apiName, options = {}, dynamicSource = null) {
   const lookup = unitLookupRecord(apiName, options.unitLookupByApiName);
   const lookupName = String(lookup?.name ?? lookup?.displayName ?? "").trim() || null;
   const token = apiToken(apiName);
+  const championToken = championAliasToken(apiName);
   const metadata = unitMetadataResolver.resolveUnit(apiName);
   const cost = Number(lookup?.cost ?? metadata.cost ?? displayOverride?.cost);
   const providerSampleCount = Number(options.providerSampleCount);
@@ -122,7 +222,7 @@ function unitRecord(apiName, options = {}, dynamicSource = null) {
       seed?.zhName,
       ...(override?.aliases ?? []),
       ...(seed?.aliases ?? []),
-      ...(UNIT_TOKEN_ALIASES.get(token.toLowerCase()) ?? []),
+      ...(inheritedUnitAliasesByToken.get(championToken) ?? []),
       lookup?.apiName,
       ...(lookup?.assetNames ?? []),
       lookup?.en_name,
@@ -132,7 +232,8 @@ function unitRecord(apiName, options = {}, dynamicSource = null) {
     fuzzyAliases: compact([
       ...(displayOverride?.fuzzyAliases ?? []),
       ...(override?.fuzzyAliases ?? []),
-      ...(seed?.fuzzyAliases ?? [])
+      ...(seed?.fuzzyAliases ?? []),
+      ...(inheritedUnitFuzzyAliasesByToken.get(championToken) ?? [])
     ]),
     current: true,
     patch: options.patch ?? "current",

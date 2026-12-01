@@ -13,6 +13,7 @@ function unitMatchesQuery(unit, query) {
     unit.enName,
     unit.apiName,
     unit.searchText,
+    ...(Array.isArray(unit.searchAliases) ? unit.searchAliases : []),
     ...(Array.isArray(unit.aliases) ? unit.aliases : []),
     ...(Array.isArray(unit.traitNames) ? unit.traitNames : [])
   ];

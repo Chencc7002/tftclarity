@@ -122,7 +122,7 @@ function unitEntries(catalog, details, options = {}) {
       unit,
       official,
       apiName: official?.apiName ?? unit.apiName,
-      aliases: [unit.apiName, ...(unit.aliases ?? [])]
+      aliases: [unit.apiName, ...(unit.aliases ?? []), ...(unit.fuzzyAliases ?? [])]
     };
   });
 
@@ -153,7 +153,7 @@ function unitEntries(catalog, details, options = {}) {
         hasDetails: Boolean(official),
         source: publicSource(official?.source)
       };
-      return { entry, shopUnitId: official?.shopUnit ? official.apiName : null, aliases: [...new Set([...(aliases ?? []), ...(unit.aliases ?? [])])] };
+      return { entry, shopUnitId: official?.shopUnit ? official.apiName : null, aliases: [...new Set([...(aliases ?? []), ...(unit.aliases ?? []), ...(unit.fuzzyAliases ?? [])])] };
     }))
     .filter(({ entry, aliases }) => {
       const entryCost = Number(entry.cost);
@@ -171,7 +171,21 @@ function unitEntries(catalog, details, options = {}) {
     })
     .map(({ entry, aliases }) => {
       const syllables = pinyin(entry.zhName, { toneType: "none", type: "array" });
-      return { ...entry, searchAliases: [...new Set([...aliases, syllables.join(""), syllables.map(part => part[0]).join("")])] };
+      const aliasPinyin = aliases
+        .filter((alias) => /\p{Script=Han}/u.test(String(alias ?? "")))
+        .flatMap((alias) => {
+          const parts = pinyin(String(alias), { toneType: "none", type: "array" });
+          return [parts.join(""), parts.map((part) => part[0]).join("")];
+        });
+      return {
+        ...entry,
+        searchAliases: [...new Set([
+          ...aliases,
+          syllables.join(""),
+          syllables.map(part => part[0]).join(""),
+          ...aliasPinyin
+        ].filter(Boolean))]
+      };
     })
     .sort((left, right) => {
       const costDifference = Number(left.cost ?? 99) - Number(right.cost ?? 99);

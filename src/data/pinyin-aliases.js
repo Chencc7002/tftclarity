@@ -57,12 +57,35 @@ function compact(values) {
   return [...new Set(values.filter(Boolean))];
 }
 
+function unitToken(apiName) {
+  const raw = String(apiName ?? "").trim();
+  if (!raw) return "";
+  return raw
+    .replace(/^DA_(?:\d+_)?/i, "")
+    .replace(/^TFT\d*_/i, "")
+    .replace(/_(?:AD|AP|Base|Indie|Superstar|RisingStar|Small)$/i, "")
+    .replace(/(?:KDA|_?TrueDamage)\d+$/i, "")
+    .replace(/\d+$/i, "")
+    .replace(/_[0-9]+$/i, "")
+    .replace(/Small$/i, "")
+    .trim()
+    .toLowerCase();
+}
+
+const UNIT_PINYIN_BY_TOKEN = new Map(
+  [...PINYIN_ALIASES.unit.entries()].map(([apiName, aliases]) => [unitToken(apiName), aliases])
+);
+
 export function pinyinAliasesForRecord(record, entityType) {
   const aliases = [];
   const lookup = PINYIN_ALIASES[entityType];
   if (!lookup) return aliases;
   for (const key of [record.apiName, record.filterId]) {
     aliases.push(...(lookup.get(key) ?? []));
+  }
+  if (entityType === "unit") {
+    const token = unitToken(record.apiName);
+    if (token) aliases.push(...(UNIT_PINYIN_BY_TOKEN.get(token) ?? []));
   }
   return compact(aliases);
 }
@@ -73,6 +96,7 @@ export function applyPinyinAliases(record, entityType) {
   return {
     ...record,
     aliases: compact([...(record.aliases ?? []), ...pinyinAliases]),
+    pinyinAliases: compact([...(record.pinyinAliases ?? []), ...pinyinAliases]),
     pinyinAliasSource: "manual"
   };
 }

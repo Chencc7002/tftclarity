@@ -18,6 +18,7 @@ function compactStrings(values) {
 
 function apiToken(value) {
   return String(value ?? "")
+    .replace(/^DA_(?:\d+_)?/, "")
     .replace(/^TFT\d*_/, "")
     .replace(/_[0-9]+$/, "");
 }

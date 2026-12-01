@@ -27,9 +27,9 @@ function titleCaseEnglish(value) {
 function apiNameToken(apiName) {
   return String(apiName ?? "")
     .replace(/^TFT\d*_/iu, "")
-    .replace(/^DA_(?:18_)?/iu, "")
-    .replace(/(?:UniqueTrait)?18$/iu, "")
-    .replace(/_(?:AD|AP|Base|Small)$/iu, "")
+    .replace(/^DA_(?:\d+_)?/iu, "")
+    .replace(/(?:UniqueTrait)?\d+$/iu, "")
+    .replace(/_(?:AD|AP|Base|Indie|Superstar|RisingStar|Small)$/iu, "")
     .replace(/Trait$/iu, "")
     .replace(/([a-z0-9])([A-Z])/gu, "$1 $2");
 }
@@ -42,6 +42,7 @@ function englishAliasScore(value) {
   return (words > 1 ? 100 : 0)
     + (/[’']/u.test(text) ? 30 : 0)
     + Math.min(text.length, 40)
+    - (/(?<=[A-Za-z])\d+$/u.test(text) ? 25 : 0)
     - (/^[a-z]{1,3}$/u.test(text) ? 50 : 0);
 }
 
@@ -51,11 +52,16 @@ export function deriveEnglishEntityName(entity = {}, apiName = entity?.apiName) 
     .find((value) => value && !containsHan(value));
   if (explicit) return explicit;
 
+  const pinyinAliasSet = new Set(
+    (entity.pinyinAliases ?? [])
+      .map((value) => String(value ?? "").trim().toLowerCase())
+      .filter(Boolean)
+  );
   const alias = [...(entity.aliases ?? [])]
     .map((value) => String(value ?? "").trim())
-    .filter(Boolean)
+    .filter((value) => value && !pinyinAliasSet.has(value.toLowerCase()))
     .sort((left, right) => englishAliasScore(right) - englishAliasScore(left))[0];
-  if (englishAliasScore(alias) >= 0) return titleCaseEnglish(alias).replace(/18$/u, "");
+  if (englishAliasScore(alias) >= 0) return titleCaseEnglish(alias).replace(/(?<=[A-Za-z])\d+$/u, "");
 
   const token = titleCaseEnglish(apiNameToken(apiName));
   return token || String(apiName ?? "");

@@ -142,3 +142,66 @@ test("Aphelios nicknames remain fuzzy confirmations with one stable canonical ca
   assert.equal(ornnItems.resolution.requests[0].status, "resolved");
   assert.equal(ornnItems.results[0].apiName, "DA_18_Ornn");
 });
+
+test("Set 19 units inherit cross-set champion aliases without leaking older API names or absent units", async () => {
+  const { createCatalog } = await import("../src/data/static-data.js");
+  const lookupEntries = [
+    ["DA_Yorick19", { apiName: "DA_Yorick19", name: "约里克", cost: 4 }],
+    ["DA_Alistar19", { apiName: "DA_Alistar19", name: "阿利斯塔", cost: 4 }],
+    ["DA_Graves19", { apiName: "DA_Graves19", name: "格雷福斯", cost: 4 }],
+    ["DA_Vladimir19", { apiName: "DA_Vladimir19", name: "弗拉基米尔", cost: 5 }],
+    ["DA_LeeSin19", { apiName: "DA_LeeSin19", name: "李青", cost: 5, en_name: "Lee Sin" }],
+    ["DA_RenataGlasc19", { apiName: "DA_RenataGlasc19", name: "烈娜塔·戈拉斯克", cost: 2, en_name: "Renata Glasc" }],
+    ["DA_DrMundo19", { apiName: "DA_DrMundo19", name: "蒙多医生", cost: 5, en_name: "Dr. Mundo" }],
+    ["DA_19_Ahri", { apiName: "DA_19_Ahri", name: "阿狸", cost: 4, en_name: "Ahri" }],
+    ["DA_Seraphine19_Indie", { apiName: "DA_Seraphine19_Indie", name: "萨勒芬妮", cost: 2, en_name: "Seraphine" }],
+    ["DA_Aurora19", { apiName: "DA_Aurora19", name: "阿萝拉", cost: 4 }],
+    ["DA_Aphelios19", { apiName: "DA_Aphelios19", name: "厄斐琉斯", cost: 5 }]
+  ];
+  const unitLookupByApiName = new Map(lookupEntries);
+  const builtUnits = buildUnitCatalogFromExplorerRows({
+    data: lookupEntries.map(([apiName]) => ({ units_unique: `${apiName}-1`, placement_count: [1, 1, 1, 1, 1, 1, 1, 1] }))
+  }, { includeSeeds: false, unitLookupByApiName });
+  const catalog = createCatalog({ units: builtUnits, traits: [], items: [] });
+
+  assert.equal(catalog.units.length, lookupEntries.length);
+  for (const unit of catalog.units) {
+    for (const alias of [...(unit.aliases ?? []), ...(unit.fuzzyAliases ?? [])]) {
+      assert.doesNotMatch(alias, /^(?:TFT17_|TFT18_|DA_18_|DA_.*18)/i, `${unit.apiName} leaked ${alias}`);
+    }
+  }
+
+  for (const [query, expectedApiName, expectedName] of [
+    ["掘墓", "DA_Yorick19", "约里克"],
+    ["牛头", "DA_Alistar19", "阿利斯塔"],
+    ["男枪", "DA_Graves19", "格雷福斯"],
+    ["nanqiang", "DA_Graves19", "格雷福斯"],
+    ["吸血鬼", "DA_Vladimir19", "弗拉基米尔"],
+    ["盲僧", "DA_LeeSin19", "李青"],
+    ["瞎子", "DA_LeeSin19", "李青"],
+    ["烈娜塔", "DA_RenataGlasc19", "烈娜塔·戈拉斯克"],
+    ["蒙多", "DA_DrMundo19", "蒙多医生"],
+    ["狐狸", "DA_19_Ahri", "阿狸"],
+    ["芬妮", "DA_Seraphine19_Indie", "萨勒芬妮"],
+    ["阿罗拉", "DA_Aurora19", "阿萝拉"],
+    ["兔子", "DA_Aurora19", "阿萝拉"]
+  ]) {
+    const result = queryEntityCatalog({
+      catalog,
+      input: { entityType: "unit", filters: { names: [query] } }
+    });
+    assert.equal(result.resolution.requests[0].status, "resolved", query);
+    assert.equal(result.results[0].apiName, expectedApiName, query);
+    assert.equal(result.results[0].name, expectedName, query);
+  }
+
+  const fuzzy = queryEntityCatalog({
+    catalog,
+    input: { entityType: "unit", filters: { names: ["月男", "efls"] } }
+  });
+  for (const req of fuzzy.resolution.requests) {
+    assert.equal(req.status, "ambiguous", req.inputName);
+    assert.equal(req.candidates[0]?.apiName, "DA_Aphelios19");
+    assert.equal(req.candidates[0]?.matchType, "curated_fuzzy_alias");
+  }
+});

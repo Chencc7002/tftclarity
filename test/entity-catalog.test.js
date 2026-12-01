@@ -233,3 +233,36 @@ test("trait catalog falls back to assetResolver icons and exposes aliases", () =
   assert.ok(result.items[0].aliases.includes("电子舞曲"));
   assert.ok(result.items[0].aliases.includes("EDM"));
 });
+
+test("Set 19 unit catalog derives clean English names and exposes nickname pinyin and fuzzy aliases for pickers", async () => {
+  const { buildUnitCatalogFromExplorerRows, createCatalog } = await import("../src/index.js");
+  const unitLookupByApiName = new Map([
+    ["DA_Graves19", { apiName: "DA_Graves19", name: "格雷福斯", cost: 4 }],
+    ["DA_Aphelios19", { apiName: "DA_Aphelios19", name: "厄斐琉斯", cost: 5 }]
+  ]);
+  const units = buildUnitCatalogFromExplorerRows({
+    data: [
+      { units_unique: "DA_Graves19-1", placement_count: [1, 1, 1, 1, 1, 1, 1, 1] },
+      { units_unique: "DA_Aphelios19-1", placement_count: [1, 1, 1, 1, 1, 1, 1, 1] }
+    ]
+  }, { includeSeeds: false, unitLookupByApiName });
+  const catalog = createCatalog({ units, traits: [], items: [] });
+  const details = { units: new Map(), traits: new Map() };
+
+  const all = buildEntityCatalog(catalog, details, { entityType: "unit" });
+  const graves = all.items.find((entry) => entry.apiName === "DA_Graves19");
+  const aphelios = all.items.find((entry) => entry.apiName === "DA_Aphelios19");
+  assert.equal(graves.enName, "Graves");
+  assert.ok(graves.searchAliases.includes("男枪"));
+  assert.ok(graves.searchAliases.includes("nanqiang"));
+  assert.ok(graves.searchAliases.includes("nq"));
+  assert.equal(aphelios.enName, "Aphelios");
+  assert.ok(aphelios.searchAliases.includes("月男"));
+  assert.ok(aphelios.searchAliases.includes("efls"));
+  assert.ok(aphelios.searchAliases.includes("yuenan"));
+
+  const byNickname = buildEntityCatalog(catalog, details, { entityType: "unit", query: "男枪" });
+  assert.deepEqual(byNickname.items.map((entry) => entry.apiName), ["DA_Graves19"]);
+  const byFuzzy = buildEntityCatalog(catalog, details, { entityType: "unit", query: "月男" });
+  assert.deepEqual(byFuzzy.items.map((entry) => entry.apiName), ["DA_Aphelios19"]);
+});
