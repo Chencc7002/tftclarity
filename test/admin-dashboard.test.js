@@ -521,3 +521,45 @@ test("SQLiteCacheStore supports updateFeedbackEvent and preserves user_feedback 
   assert.equal(store.listFeedbackEvents({ seasonContextId: "set19-pbe" }).length, 1);
   assert.equal(store.findFeedbackEventByFeedbackId("uf_sqlite_1")?.status, "resolved");
 });
+
+test("Admin Basic Auth enforces TFT_AGENT_ADMIN_USERNAME when configured", async () => {
+  const runtime = await createSmallWindowRuntimeAsync({
+    cacheStore: new MemoryCacheStore(),
+    prewarmCatalog: false
+  }, {
+    ...process.env,
+    TFT_AGENT_ADMIN_USERNAME: "ops-user",
+    TFT_AGENT_ADMIN_TOKEN: "secret-admin-pass"
+  });
+  const handler = createSmallWindowHandler({ runtime });
+
+  const wrongUser = await invokeHandler(handler, {
+    url: "/admin",
+    headers: { authorization: `Basic ${Buffer.from("admin:secret-admin-pass").toString("base64")}` }
+  });
+  assert.equal(wrongUser.statusCode, 401);
+
+  const wrongPass = await invokeHandler(handler, {
+    url: "/admin",
+    headers: { authorization: `Basic ${Buffer.from("ops-user:wrong-pass").toString("base64")}` }
+  });
+  assert.equal(wrongPass.statusCode, 401);
+
+  const okPage = await invokeHandler(handler, {
+    url: "/admin/dashboard",
+    headers: { authorization: `Basic ${Buffer.from("ops-user:secret-admin-pass").toString("base64")}` }
+  });
+  assert.equal(okPage.statusCode, 200);
+
+  const okApi = await invokeHandler(handler, {
+    url: "/api/admin/dashboard",
+    headers: { authorization: `Basic ${Buffer.from("ops-user:secret-admin-pass").toString("base64")}` }
+  });
+  assert.equal(okApi.statusCode, 200);
+
+  const okBearer = await invokeHandler(handler, {
+    url: "/api/admin/dashboard",
+    headers: { authorization: "Bearer secret-admin-pass" }
+  });
+  assert.equal(okBearer.statusCode, 200);
+});

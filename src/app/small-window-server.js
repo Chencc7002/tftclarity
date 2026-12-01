@@ -3767,6 +3767,7 @@ export function createSmallWindowRuntime(options = {}) {
     quickTaskSupplementalClassifier: options.quickTaskSupplementalClassifier ?? null,
     quickTaskSupplementalTimeoutMs: Math.max(1, Math.min(5000, Number(options.quickTaskSupplementalTimeoutMs ?? 4000))),
     accessService: options.accessService ?? null,
+    adminUsername: String(options.adminUsername ?? "").trim() || null,
     adminToken: String(options.adminToken ?? "").trim() || null,
     queryEventRetentionDays: Number.isInteger(Number(options.queryEventRetentionDays))
       ? Math.max(0, Number(options.queryEventRetentionDays))
@@ -5096,6 +5097,7 @@ export async function createSmallWindowRuntimeAsync(options = {}, env = process.
       processRole: storageRuntime.config.processRole,
       conclusionJobTtlMs: storageRuntime.config.conclusionJobTtlMs
     } : {}),
+    adminUsername: options.adminUsername ?? env.TFT_AGENT_ADMIN_USERNAME,
     adminToken: options.adminToken ?? env.TFT_AGENT_ADMIN_TOKEN,
     queryEventRetentionDays: options.queryEventRetentionDays
       ?? env.TFT_AGENT_QUERY_EVENT_RETENTION_DAYS
@@ -11702,23 +11704,36 @@ function isAdminPageRoute(pathname) {
     || pathname === "/admin-dashboard.html";
 }
 
+function timingSafeEqualString(left, right) {
+  const leftBuffer = Buffer.from(String(left ?? ""));
+  const rightBuffer = Buffer.from(String(right ?? ""));
+  return leftBuffer.length > 0
+    && leftBuffer.length === rightBuffer.length
+    && timingSafeEqual(leftBuffer, rightBuffer);
+}
+
 function hasValidAdminToken(req, runtime) {
-  const configured = String(runtime.adminToken ?? "");
+  const configuredToken = String(runtime.adminToken ?? "");
+  const configuredUsername = String(runtime.adminUsername ?? "").trim();
   const authorization = String(req.headers.authorization ?? "");
-  let provided = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
-  if (!provided && authorization.startsWith("Basic ")) {
+  if (authorization.startsWith("Bearer ")) {
+    return timingSafeEqualString(configuredToken, authorization.slice(7).trim());
+  }
+  if (authorization.startsWith("Basic ")) {
     try {
       const credentials = Buffer.from(authorization.slice(6).trim(), "base64").toString("utf8");
-      provided = credentials.slice(credentials.indexOf(":") + 1);
+      const separatorIndex = credentials.indexOf(":");
+      if (separatorIndex < 0) return false;
+      const providedUsername = credentials.slice(0, separatorIndex);
+      const providedPassword = credentials.slice(separatorIndex + 1);
+      const tokenMatch = timingSafeEqualString(configuredToken, providedPassword);
+      if (!configuredUsername) return tokenMatch;
+      return timingSafeEqualString(configuredUsername, providedUsername) && tokenMatch;
     } catch {
-      provided = "";
+      return false;
     }
   }
-  const configuredBuffer = Buffer.from(configured);
-  const providedBuffer = Buffer.from(provided);
-  return configuredBuffer.length > 0
-    && configuredBuffer.length === providedBuffer.length
-    && timingSafeEqual(configuredBuffer, providedBuffer);
+  return false;
 }
 
 export function createSmallWindowHandler(options = {}) {
