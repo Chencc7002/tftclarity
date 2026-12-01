@@ -700,3 +700,82 @@ test("ReactLoop circuit-breaks stubborn repeated ask_user loops with a clear lim
   assert.equal(result.terminationReason, "clarification_loop_blocked");
   assert.match(result.answer, /不再继续追问/);
 });
+
+test("ReactLoop blocks repeated entity confirmation after period-ended clarification and candidate reply without bridgeContext", async () => {
+  const registry = new ToolRegistry(createStructuredToolDefinitions());
+  const toolExecutor = new ToolExecutor({ registry });
+  const rejectedCodes = [];
+  let decisionCalls = 0;
+
+  const loop = new ReactLoop({
+    registry,
+    toolExecutor,
+    decisionProvider: async () => {
+      decisionCalls += 1;
+      if (decisionCalls === 1) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "ask_user",
+            question: "“古典乐 锤石”是否指英雄锤石（DA_Thresh19）？请确认。",
+            missingFields: ["unit"],
+            reasonCode: "ambiguous_entity"
+          }
+        };
+      }
+      if (decisionCalls === 2) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "call_tool",
+            tool: "comps_rankings",
+            arguments: { mention: "古典乐 锤石" },
+            purposeCode: "retrieve_current_statistics"
+          }
+        };
+      }
+      return {
+        action: {
+          schemaVersion: "react-action.v1",
+          type: "finish",
+          answer: "已为你找到古典乐 · 锤石阵容。",
+          evidenceIds: ["ev-comp-1"],
+          reasonCode: "sufficient_evidence",
+          narrative: null
+        }
+      };
+    },
+    handlers: {
+      comps_rankings: async () => ({
+        type: "comp_rankings",
+        source: "metatft",
+        updatedAt: "2026-12-01T00:00:00Z",
+        resolution: { status: "resolved", matchedCompId: "519001" },
+        results: [{
+          compId: "519001",
+          compositionRef: { compId: "519001", name: "古典乐 · 锤石" }
+        }]
+      })
+    }
+  });
+
+  const result = await loop.run({
+    input: "锤石",
+    seasonContextId: "set19-pbe",
+    messages: [
+      { role: "user", content: "古典乐 锤石怎么玩" },
+      { role: "assistant", content: "“古典乐 锤石”可能指“锤石”，请确认是否是这个英雄。" },
+      { role: "user", content: "锤石" }
+    ]
+  }, {
+    createEvidenceId: () => "ev-comp-1",
+    onEvent: (event) => {
+      if (event.type === "decision_rejected") rejectedCodes.push(event.data?.code);
+    }
+  });
+
+  assert.ok(rejectedCodes.includes("clarification_loop_blocked"));
+  assert.equal(result.status, "completed");
+  assert.equal(decisionCalls, 3);
+  assert.match(result.answer, /古典乐 · 锤石/);
+});

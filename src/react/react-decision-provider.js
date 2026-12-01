@@ -357,6 +357,24 @@ function transitionGuideGuidance(question, messages = [], evidence = []) {
   ].join("\n") }];
 }
 
+function clarificationAndCompMentionGuidance(question, messages = []) {
+  const recentMessages = Array.isArray(messages) ? messages.slice(-4) : [];
+  const hasPriorClarification = recentMessages.some((message) => (
+    message?.role === "assistant"
+    && /(?:请确认|可能指|有多个可能|是否指|是否是这个|please confirm)/iu.test(String(message.content ?? ""))
+  ));
+  const combined = [question, ...recentMessages.map((message) => message?.content)]
+    .map((value) => String(value ?? ""))
+    .join("\n");
+  const looksLikeTraitUnitComp = /[\p{Script=Han}]{2,6}[\s·•]+[\p{Script=Han}]{1,6}/u.test(combined);
+  if (!hasPriorClarification && !looksLikeTraitUnitComp) return [];
+  return [{ role: "system", content: [
+    "clarification-and-comp-mention-guidance.v1",
+    "Never pass a Trait + Champion composition name (such as 古典乐 锤石) into entity_catalog_query(entityType='unit'); use comps_rankings(mention='...') for composition queries, or pass only the champion name (such as 锤石) when querying a single unit.",
+    "When the user already answered a prior confirmation prompt (such as replying with the candidate name or 是的), do not ask to confirm again and never expose internal apiNames (such as DA_Thresh19) in user-facing text. Immediately call the appropriate tool."
+  ].join("\n") }];
+}
+
 function intentAdvisoryGuidance(advisory) {
   if (!["jev-intent-control.v1", "jev-intent-dimensions.v2"].includes(advisory?.schemaVersion) || advisory?.authority !== "intent_hint_only") return [];
   return [{ role: "system", content: [
@@ -462,6 +480,7 @@ function reactDecisionMessages(
   messages.push(
     ...trendSummaryGuidance(state.evidence),
     ...transitionGuideGuidance(state.question, state.messages, state.evidence),
+    ...clarificationAndCompMentionGuidance(state.question, state.messages),
     ...sampleReferenceGuidance(state.evidence),
     ...videoSummaryGuidance(state.evidence)
   );
@@ -497,6 +516,7 @@ function legacyReactDecisionMessages(
     ...equipmentCategoryGuidance(legacyState.question, legacyState.bridgeContext, legacyState.messages),
     ...trendSummaryGuidance(legacyState.evidence),
     ...transitionGuideGuidance(legacyState.question, legacyState.messages, legacyState.evidence),
+    ...clarificationAndCompMentionGuidance(legacyState.question, legacyState.messages),
     ...sampleReferenceGuidance(legacyState.evidence),
     ...quotedMetricGuidance(legacyState.evidence, legacyState.bridgeContext),
     ...videoSummaryGuidance(legacyState.evidence),

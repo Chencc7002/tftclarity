@@ -369,12 +369,15 @@ function isAssistantClarificationMessage(message) {
   }
   const text = String(message.content ?? message.text ?? "").trim();
   if (!text || text.length > 260) return false;
-  const endsWithQuestion = /[?？]\s*$/u.test(text);
-  return endsWithQuestion && /(?:请问|请确认|你想了解|具体哪方面|哪一方面|哪个版本|哪一个|哪套阵容|是否是|是不是|还是|具体内容|which|could you clarify|please confirm|do you mean)/iu.test(text);
+  const explicitConfirmationPrompt = /(?:请确认|请说明|请补充|请告诉|请选择|可能指.{0,30}请确认|有多个可能|是否是这个|please confirm|could you clarify|which .{0,24} do you mean)/iu.test(text);
+  if (explicitConfirmationPrompt) return true;
+  const hasQuestionMark = /[?？]/u.test(text);
+  return hasQuestionMark && /(?:请问|你想了解|具体哪方面|哪一方面|哪个版本|哪一个|哪套阵容|是否指|是否是|是不是|还是|具体内容|which|do you mean)/iu.test(text);
 }
 
-function countConsecutivePriorClarifications(request = {}) {
+function priorAssistantClarificationInfo(request = {}) {
   const bridgeView = request.bridgeContext?.view ?? request.bridgeContext;
+  const bridgeQuestion = String(bridgeView?.pendingClarification?.question ?? "").trim();
   const hasPendingBridgeClarification = Boolean(bridgeView?.pendingClarification);
   const messages = Array.isArray(request.messages) ? request.messages : [];
   const currentInput = currentTurnUserText(request).trim();
@@ -384,25 +387,39 @@ function countConsecutivePriorClarifications(request = {}) {
     if (!currentInput || lastContent === currentInput) endIndex -= 1;
   }
   let consecutive = 0;
+  let lastClarificationText = bridgeQuestion;
   for (let index = endIndex; index >= 0; index -= 1) {
     const message = messages[index];
     if (!message) continue;
     if (message.role === "user") continue;
     if (message.role === "assistant") {
       if (isAssistantClarificationMessage(message)) {
+        if (!lastClarificationText) {
+          lastClarificationText = String(message.content ?? message.text ?? "").trim();
+        }
         consecutive += 1;
         continue;
       }
       break;
     }
   }
-  return Math.max(consecutive, hasPendingBridgeClarification ? 1 : 0);
+  return {
+    count: Math.max(consecutive, hasPendingBridgeClarification ? 1 : 0),
+    lastClarificationText
+  };
 }
 
 function isBroadOrAffirmativeUserReply(text) {
   const normalized = String(text ?? "").normalize("NFKC").trim();
   if (!normalized || normalized.length > 24) return false;
   return /^(?:是(?:的|啊|呀|哦)?|对(?:的|啊|呀)?|嗯+|好(?:的|啊)?|行|可以|没错|确定|确认|都想知道|都要|全部|都可以|都说说|都讲讲|整体|大概|随便|都可以看看|yes|yeah|yep|all|both|everything|any|sure|ok|okay)[，,。.!！~～\s]*$/iu.test(normalized);
+}
+
+function isCandidateSelectionReply(userText, priorClarificationText) {
+  const normalizedUser = String(userText ?? "").normalize("NFKC").trim().replace(/^[“"「『【\s]+|[”"」』】\s。.!！?？]+$/gu, "");
+  const normalizedPrior = String(priorClarificationText ?? "").normalize("NFKC").trim();
+  if (!normalizedUser || !normalizedPrior || normalizedUser.length > 30) return false;
+  return normalizedPrior.toLowerCase().includes(normalizedUser.toLowerCase());
 }
 
 function hasCurrentTurnAmbiguousResolution(ledger) {
@@ -421,13 +438,22 @@ function hasCurrentTurnAmbiguousResolution(ledger) {
 function repeatedClarificationLoopErrors(action, request = {}, ledger) {
   if (action?.type !== "ask_user") return [];
   if (hasCurrentTurnAmbiguousResolution(ledger)) return [];
-  const priorClarifications = countConsecutivePriorClarifications(request);
+  const { count: priorClarifications, lastClarificationText } = priorAssistantClarificationInfo(request);
   if (priorClarifications < 1) return [];
   const userText = currentTurnUserText(request);
   const questionText = String(action.question ?? "");
   const isSubtopicNarrowing = action.reasonCode === "missing_context"
     && /(?:具体哪方面|哪一方面|具体内容|前期、中期还是后期|前期还是中期|中期还是后期|前期还是后期|哪部分|什么方面|specific aspect|which part|early.*mid.*late)/iu.test(questionText);
-  if (priorClarifications >= 2 || isBroadOrAffirmativeUserReply(userText) || isSubtopicNarrowing) {
+  const isRepeatedEntityConfirmation = action.reasonCode === "ambiguous_entity"
+    || /(?:请确认|是否指|是否是这个|可能指|please confirm)/iu.test(questionText);
+  const isCandidateReply = isCandidateSelectionReply(userText, lastClarificationText);
+  if (
+    priorClarifications >= 2
+    || isBroadOrAffirmativeUserReply(userText)
+    || isCandidateReply
+    || isSubtopicNarrowing
+    || isRepeatedEntityConfirmation
+  ) {
     return ["repeated ask_user clarification blocked after prior clarification turn"];
   }
   return [];
@@ -2063,7 +2089,7 @@ export class ReactLoop {
           type: "decision_rejected",
           actionType: "ask_user",
           errors: clarificationLoopErrors,
-          repairInstruction: "Repeated ask_user clarification is blocked. Do NOT ask another narrowing or confirmation question. Immediately call the relevant available tool (for composition transition/leveling/reroll/positioning/augments, resolve via comps_rankings and call composition_tactical_details; for videos, call strategy_video_search if available). If no available tool covers the requested granular detail, finish immediately with reasonCode='insufficient_evidence' and clearly state the data limitation."
+          repairInstruction: "Repeated ask_user clarification is blocked. The user already replied to the previous clarification. Do NOT ask another narrowing or confirmation question, and never expose internal apiNames. Immediately call the relevant available tool: for a composition name (including Trait + Champion names such as 古典乐 锤石) or transition/leveling/reroll/positioning/augments, resolve via comps_rankings and call composition_tactical_details when needed; for a confirmed champion or item, resolve its canonical name via entity_catalog_query and call the requested stats tool (e.g. unit_builds); for videos, call strategy_video_search if available. If no available tool covers the requested granular detail, finish immediately with reasonCode='insufficient_evidence' and clearly state the data limitation."
         }, { progress: false });
         emit("decision_rejected", {
           iteration: state.decisions.length,
