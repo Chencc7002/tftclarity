@@ -6,12 +6,17 @@
     <meta name="color-scheme" content="light dark">
     <script src="/theme-init.js"></script>
     <title>TFTClarity｜云顶之弈 AI数据检索</title>
-    <meta name="description" content="TFTClarity 是面向云顶之弈的 AI 数据检索助手：直接用自然语言询问阵容、英雄出装或单件装备表现，结合样本量、平均名次与近期趋势生成可解释结论，并提供可追溯的数据详情和版本公告。">
+    <meta name="description" content="TFTClarity 是自然语言驱动的云顶之弈 AI 数据检索工具：直接提问即可查询阵容、出装、转职与装备表现，结合对局样本与排名数据生成可追溯的结论。">
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="TFTClarity">
-    <meta property="og:title" content="TFTClarity｜云顶之弈 AI数据检索">
-    <meta property="og:description" content="用自然语言查询云顶之弈阵容、出装与装备表现，基于样本和排名数据生成可解释结论。">
+    <meta property="og:title" content="TFTClarity｜自然语言驱动的云顶之弈 AI 数据检索">
+    <meta property="og:description" content="自然语言驱动的云顶之弈 AI 数据检索工具，直接提问即可查询阵容、出装、转职与装备表现，结论基于样本数据且可追溯。">
     <meta property="og:url" content="https://tftclarity.cn/">
+    <meta property="og:image" content="https://tftclarity.cn/favicon.png?v=20260727">
+    <meta name="twitter:card" content="summary">
+    <meta name="twitter:title" content="TFTClarity｜自然语言驱动的云顶之弈 AI 数据检索">
+    <meta name="twitter:description" content="自然语言驱动的云顶之弈 AI 数据检索工具，直接提问即可查询阵容、出装、转职与装备表现，结论基于样本数据且可追溯。">
+    <meta name="twitter:image" content="https://tftclarity.cn/favicon.png?v=20260727">
     <link rel="canonical" href="https://tftclarity.cn/">
     <link rel="icon" type="image/png" href="/favicon.png?v=20260727">
     <link rel="stylesheet" href="/styles.css">
@@ -52,7 +57,7 @@
           </span>
           <span class="brand-copy">
             <strong>tftclarity</strong>
-            <small id="season-context-summary"><span data-season-label>Set 17 · 正式服</span><span data-season-subtitle-separator> · </span><span data-season-subtitle>星神</span></small>
+            <small id="season-context-summary"><span data-season-label>当前赛季</span><span data-season-subtitle-separator> · </span><span data-season-subtitle>云顶之弈</span></small>
           </span>
         </div>
 
@@ -60,7 +65,7 @@
           <div class="season-context-control">
             <label for="season-context-select" data-i18n="seasonSwitch">赛季</label>
             <select id="season-context-select" data-i18n-aria="seasonSwitchLabel" aria-label="选择赛季" disabled>
-              <option value="set17-live">Set 17 · 正式服</option>
+              <option value="">当前赛季</option>
             </select>
             <span id="season-context-notice" class="season-context-notice" role="status" hidden>
               <span data-season-context-notice-text></span>

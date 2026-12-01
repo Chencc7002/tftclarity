@@ -147,7 +147,9 @@ test("every quick-query text field attaches a dropdown picker with mobile-friend
 
 test("desktop UI exposes the responsive AppShell structure", () => {
   assert.match(indexHtml, /<title>TFTClarity｜云顶之弈 AI数据检索<\/title>/);
-  assert.match(indexHtml, /<meta name="description" content="TFTClarity 是面向云顶之弈的 AI 数据检索助手/);
+  assert.match(indexHtml, /<meta name="description" content="TFTClarity 是自然语言驱动的云顶之弈 AI 数据检索工具/);
+  assert.match(indexHtml, /<meta property="og:image" content="https:\/\/tftclarity\.cn\/favicon\.png\?v=20260727">/);
+  assert.match(indexHtml, /<meta name="twitter:card" content="summary">/);
   assert.match(indexHtml, /<link rel="icon" type="image\/png" href="\/favicon\.png\?v=20260727">/);
   assert.ok(statSync(new URL("../src/app/small-window-ui/favicon.png", import.meta.url)).size > 0);
   assert.doesNotMatch(indexHtml, />TFTAgent</);
