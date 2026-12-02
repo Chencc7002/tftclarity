@@ -182,6 +182,7 @@ const TOOLS = Object.freeze({
   item_details: ["查询装备资料", "Query item details"],
   trait_details: ["查询羁绊资料", "Query trait details"],
   patch_facts: ["查询官方补丁数值事实", "Query official numeric patch facts"],
+  game_mechanics_tables: ["查询赛季概率与羁绊奖励表", "Query TFT odds and trait reward tables"],
   semantic_search: ["检索机制与攻略知识", "Retrieve strategy and mechanic knowledge"]
 });
 
@@ -676,6 +677,7 @@ const AGENT_TOOL_LABELS = Object.freeze({
   item_details_batch: ["装备机制详情", "item mechanic details"],
   trait_details: ["羁绊详情", "trait details"],
   patch_facts: ["官方补丁数值", "official patch facts"],
+  game_mechanics_tables: ["概率与羁绊奖励表", "odds & trait reward tables"],
   semantic_search: ["机制与攻略知识", "mechanic and strategy knowledge"],
   strategy_video_search: ["攻略视频来源", "strategy video sources"]
 });

@@ -96,6 +96,26 @@ export function partialEvidenceSummary(entries = []) {
         }
       }
     }
+    if (entry.toolName === "game_mechanics_tables") {
+      if (value.category === "trait_rewards" && value.table) {
+        const tiers = list(value.table.tiers).slice(0, 4).map((t) => {
+          const opts = list(t.options).slice(0, 2).map((o) => `${o.chancePct != null ? `${o.chancePct}% ` : ""}${o.summary}`).join(" / ");
+          return `${t.rangeLabel}：${opts}`;
+        }).filter(Boolean);
+        add(entry, `${value.table.name}（共 ${value.table.totalTiers ?? list(value.table.tiers).length} 档）${tiers.length ? `：${tiers.join("；")}` : ""}。`);
+      } else if (value.category === "shop_odds" && list(value.shopOdds).length) {
+        const sample = list(value.shopOdds).slice(-3).map((r) => `${r.level}级（1-5费：${Object.values(r.oddsPct ?? {}).map((v) => `${v}%`).join("/")}）`).join("；");
+        add(entry, `当前赛季商店刷牌概率已查到：${sample}。`);
+      } else if (value.category === "pool_sizes" && value.poolSizes?.copiesByCost) {
+        const copies = Object.entries(value.poolSizes.copiesByCost).map(([cost, cnt]) => `${cost}费${cnt}张`).join("、");
+        add(entry, `当前赛季卡池张数：${copies}。`);
+      } else if (value.category === "augment_odds" && value.augmentOdds?.highlights) {
+        const h = value.augmentOdds.highlights;
+        add(entry, `强化符文阶位分布：三彩局 ${h.allPrismaticPct}%，全金局 ${h.allGoldPct}%，至少一彩 ${h.atLeastOnePrismaticPct}%。`);
+      } else if (value.category === "encounters" && list(value.encounters?.encounters).length) {
+        add(entry, `当前赛季已查到 ${value.encounters.count} 个开局奇遇。`);
+      }
+    }
     if (["unit_details", "item_details", "trait_details"].includes(entry.toolName)
       && ["found", "partial"].includes(value.status)) {
       const label = name(value), facts = value.facts ?? {};
@@ -135,6 +155,7 @@ export function buildPartialEvidenceAnswer(entries, { fallback = null, observati
   const toolLabels = { unit_builds: "英雄出装统计", unit_builds_batch: "成员出装统计",
     item_carrier_rankings: "装备携带者统计", emblem_carriers: "转职携带者统计",
     unit_details: "英雄详细资料", item_details: "装备属性与效果", item_details_batch: "装备属性与效果",
+    game_mechanics_tables: "概率与羁绊奖励表",
     comps_rankings: "阵容统计", composition_tactical_details: "阵容站位、过渡与强化符文", semantic_search: "攻略与机制资料" };
   const latest = new Map();
   for (const observation of observations) if (["tool_result", "tool_failed"].includes(observation.type)) latest.set(observation.tool, observation);

@@ -83,6 +83,10 @@ const OPERATION_REGISTRY = Object.freeze({
     source: "riot_patch_notes",
     params: Object.freeze(["patch", "locale"])
   }),
+  game_mechanics_tables: Object.freeze({
+    source: "metatft",
+    params: Object.freeze(["category", "tableKey", "tier", "level"])
+  }),
   strategy_video_search: Object.freeze({
     source: "bilibili",
     params: Object.freeze(["query", "ecosystem", "page", "limit"]),

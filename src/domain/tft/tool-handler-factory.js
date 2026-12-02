@@ -1,4 +1,5 @@
 import { getOfficialPatchFacts } from "../../data/official-patch-facts.js";
+import { queryGameMechanicsTables } from "../../data/metatft-tables.js";
 
 export const TFT_TOOL_HANDLER_FACTORY_VERSION = "tft-tool-handler-factory.v1";
 
@@ -340,6 +341,28 @@ export function createTftToolHandlers(dependencies = {}) {
         hits,
         warnings: hits.length ? [] : ["no_semantic_match"]
       };
+    };
+  }
+
+  if (typeof dependencies.loadGameMechanicsTables === "function") {
+    handlers.game_mechanics_tables = async (input = {}, context = {}) => {
+      const loaded = await dependencies.loadGameMechanicsTables(context);
+      const bundle = loaded?.bundle ?? loaded;
+      const catalog = loaded?.catalog ?? dependencies.catalog ?? null;
+      const entityDetails = loaded?.entityDetails
+        ?? (typeof dependencies.loadOfficialEntityDetails === "function"
+          ? await dependencies.loadOfficialEntityDetails(context).catch(() => null)
+          : null);
+      return queryGameMechanicsTables(bundle, input, {
+        seasonContextId: detailScope(dependencies).seasonContextId,
+        tftSet: dependencies.seasonContext?.source?.tftSet
+          ?? dependencies.seasonContext?.tftSet
+          ?? bundle?.payload?._metadata?.set
+          ?? undefined,
+        locale: dependencies.locale ?? "zh-CN",
+        catalog,
+        entityDetails
+      });
     };
   }
 

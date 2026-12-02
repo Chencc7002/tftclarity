@@ -65,6 +65,7 @@ test("independent react endpoint answers without entering recommendForInput", as
     "entity_catalog_query",
     "composition_member_statistics",
     "patch_facts",
+    "game_mechanics_tables",
     "strategy_video_search"
   ]);
 });
@@ -499,6 +500,7 @@ test("default react bundle is request-scoped and exposes H1 only when its depend
     "item_details",
     "item_details_batch",
     "semantic_search",
+    "game_mechanics_tables",
     "strategy_video_search"
   ]);
   assert.deepEqual(

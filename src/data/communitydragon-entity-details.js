@@ -327,7 +327,26 @@ export function buildPbeLookupDetails(lookup, { tftSet, locale, assetResolver })
     configurable: false,
     writable: false
   });
-  return { units, traits, items, meta: source };
+  const encounters = new Map((lookup.encounters ?? [])
+    .filter((row) => row?.apiName)
+    .map((row) => [row.apiName, {
+      apiName: row.apiName,
+      name: row.name ?? row.en_name ?? row.apiName,
+      enName: row.en_name ?? null,
+      description: renderLookupText(row.desc ?? row.postSpawnDesc, row),
+      postSpawnDescription: renderLookupText(row.postSpawnDesc, row) || null,
+      tags: Array.isArray(row.tags) ? [...row.tags] : []
+    }]));
+  const roles = new Map(Object.entries(lookup.roles ?? {})
+    .filter(([, row]) => row && typeof row === "object")
+    .map(([apiName, row]) => [apiName, {
+      apiName,
+      name: row.name ?? row.en_name ?? apiName,
+      enName: row.en_name ?? null,
+      description: renderLookupText(row.desc, row),
+      resourceType: row.resourceType ?? null
+    }]));
+  return { units, traits, items, encounters, roles, meta: source };
 }
 
 export function buildCommunityDragonEntityDetails(payloads = {}, options = {}) {

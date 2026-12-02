@@ -43,6 +43,7 @@ import { currentOfficialItemRetrieval } from "../agent/official-item-evidence.js
 import { createTransportRetryQuotaReservation } from "../access/transport-retry-quota.js";
 import { augmentAliasOverrideByApiName } from "../data/augment-alias-overrides.js";
 import { buildPbeLookupDetails, fetchCommunityDragonEntityDetails } from "../data/communitydragon-entity-details.js";
+import { fetchMetaTftTables } from "../data/metatft-tables.js";
 import { resolveTraitStyle } from "../data/trait-style.js";
 import { createOpggApiRouter } from "../../services/opgg/api-router.mjs";
 import { createPlayerMatchApiRouter } from "../../services/metatft-player/api-router.mjs";
@@ -1566,6 +1567,42 @@ function emblemItemDetails(runtime, seasonContext, entityDetails) {
   return seasonContext?.environment === "pbe"
     ? (entityDetails?.items ?? new Map())
     : loadOfficialItemDetails(runtime);
+}
+
+const GAME_MECHANICS_TABLES_TTL_MS = 30 * 60 * 1000;
+
+async function loadGameMechanicsTables(runtime, seasonContext, signal = null) {
+  const tftSet = String(
+    seasonContext?.source?.tftSet
+    ?? seasonContext?.tftSet
+    ?? (seasonContext?.season ? `TFTSet${seasonContext.season}` : "TFTSet19")
+  );
+  runtime.gameMechanicsTablesCache ??= new Map();
+  runtime.gameMechanicsTablesPromises ??= new Map();
+  const cached = runtime.gameMechanicsTablesCache.get(tftSet);
+  const now = Date.now();
+  if (cached && now - cached.loadedAt < GAME_MECHANICS_TABLES_TTL_MS) {
+    return cached.bundle;
+  }
+  let inFlight = runtime.gameMechanicsTablesPromises.get(tftSet);
+  if (!inFlight) {
+    const fetcher = typeof runtime.fetchMetaTftTables === "function"
+      ? runtime.fetchMetaTftTables
+      : fetchMetaTftTables;
+    inFlight = Promise.resolve(fetcher({
+      tftSet,
+      fetchImpl: runtime.metaTftTablesFetch ?? globalThis.fetch,
+      timeoutMs: runtime.metaTftTablesTimeoutMs ?? 10_000,
+      signal
+    })).then((bundle) => {
+      runtime.gameMechanicsTablesCache.set(tftSet, { bundle, loadedAt: Date.now() });
+      return bundle;
+    }).finally(() => {
+      runtime.gameMechanicsTablesPromises.delete(tftSet);
+    });
+    runtime.gameMechanicsTablesPromises.set(tftSet, inFlight);
+  }
+  return inFlight;
 }
 
 async function serializeItemDetailsQuery(input, catalog, runtime, options = {}) {
@@ -3846,6 +3883,8 @@ export function createSmallWindowRuntime(options = {}) {
     reactCompositionCardScope: options.reactCompositionCardScope === true,
     reactCompositionCardsOwnPositioning: options.reactCompositionCardsOwnPositioning === true,
     reactOfficialItemEvidenceV1: options.reactOfficialItemEvidenceV1 === true,
+    fetchMetaTftTables: options.fetchMetaTftTables ?? null,
+    metaTftTablesFetch: options.metaTftTablesFetch ?? null,
     patchNumericSeriesGroundingMode,
     patchSummaryRecoveryMode,
     sessionMetricReviewMode: ["off", "enforce"].includes(metricReviewMode) ? metricReviewMode : "shadow",
@@ -8374,6 +8413,18 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
         return details?.items ?? new Map();
       }
       return loadOfficialItemDetails(runtime);
+    },
+    loadGameMechanicsTables: async (toolContext = {}) => {
+      toolContext.signal?.throwIfAborted?.();
+      const [bundle, loaded] = await Promise.all([
+        loadGameMechanicsTables(runtime, seasonContext, toolContext.signal),
+        resources().catch(() => ({}))
+      ]);
+      return {
+        bundle,
+        catalog: loaded?.catalog ?? null,
+        entityDetails: loaded?.entityDetails ?? null
+      };
     },
     knowledgeSearch: runtime.semanticRetriever?.search
       ? (input, toolContext = {}) => {

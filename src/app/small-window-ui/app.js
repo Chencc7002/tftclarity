@@ -2365,6 +2365,180 @@ function applyEntityCatalogFilters() {
   if (empty) empty.hidden = visible > 0;
 }
 
+function renderGameMechanicsTables(data) {
+  const zh = getLocale().startsWith("zh");
+  const category = String(data.category ?? "overview");
+  const categoryTitles = {
+    overview: zh ? "赛季概率与羁绊奖励总览" : "TFT Tables & Odds Overview",
+    shop_odds: zh ? "商店刷牌概率表" : "Shop Odds by Level",
+    pool_sizes: zh ? "棋子卡池张数表" : "Champion Pool Sizes",
+    level_xp: zh ? "升级经验与连胜经济表" : "Leveling XP & Income",
+    augment_odds: zh ? "强化符文阶位概率表" : "Augment Tier Distributions",
+    encounters: zh ? "开局奇遇一览" : "Opening Encounters",
+    loot_orbs: zh ? "战利品法球掉落表" : "Loot Orb Drop Tables",
+    trait_rewards: data.table?.name ?? (zh ? "羁绊与机制奖励表" : "Trait & Mechanic Reward Tables")
+  };
+  const title = categoryTitles[category] ?? (zh ? "概率与奖励表" : "TFT Tables");
+  const sections = [];
+
+  if (category === "trait_rewards" && data.table?.tiers?.length) {
+    const matchedTier = data.table.matchedTier?.tier;
+    const rowsHtml = data.table.tiers.map((tier) => {
+      const isHighlight = matchedTier !== undefined && tier.tier === matchedTier;
+      const goldBadge = tier.goldValue != null
+        ? `<span class="mechanics-badge">${escapeHtml(zh ? `约 ${tier.goldValue} 金币` : `~${tier.goldValue}g`)}</span>`
+        : "";
+      const optionsHtml = (tier.options ?? []).map((opt) => (
+        `<li class="mechanics-option-item">${opt.chancePct != null ? `<span class="mechanics-chance">${escapeHtml(`${opt.chancePct}%`)}</span>` : ""}<span>${escapeHtml(opt.summary)}</span></li>`
+      )).join("");
+      return `
+        <article class="mechanics-tier-card${isHighlight ? " is-highlighted" : ""}">
+          <header class="mechanics-tier-head">
+            <strong>${escapeHtml(tier.rangeLabel ?? `#${tier.tier}`)}</strong>
+            ${goldBadge}
+          </header>
+          <ul class="mechanics-option-list">${optionsHtml}</ul>
+        </article>
+      `;
+    }).join("");
+    sections.push(`<section class="detail-section"><div class="mechanics-tier-grid">${rowsHtml}</div></section>`);
+  }
+
+  if (category === "shop_odds" && data.shopOdds?.length) {
+    const body = data.shopOdds.map((row) => `
+      <tr>
+        <td>${escapeHtml(zh ? `${row.level} 级` : `Lv ${row.level}`)}</td>
+        <td>${escapeHtml(`${row.oddsPct?.["1cost"] ?? 0}%`)}</td>
+        <td>${escapeHtml(`${row.oddsPct?.["2cost"] ?? 0}%`)}</td>
+        <td>${escapeHtml(`${row.oddsPct?.["3cost"] ?? 0}%`)}</td>
+        <td>${escapeHtml(`${row.oddsPct?.["4cost"] ?? 0}%`)}</td>
+        <td>${escapeHtml(`${row.oddsPct?.["5cost"] ?? 0}%`)}</td>
+      </tr>
+    `).join("");
+    sections.push(`
+      <section class="detail-section">
+        <div class="mechanics-table-wrap">
+          <table class="mechanics-table">
+            <thead><tr><th>${zh ? "等级" : "Lv"}</th><th>${zh ? "1费" : "1c"}</th><th>${zh ? "2费" : "2c"}</th><th>${zh ? "3费" : "3c"}</th><th>${zh ? "4费" : "4c"}</th><th>${zh ? "5费" : "5c"}</th></tr></thead>
+            <tbody>${body}</tbody>
+          </table>
+        </div>
+      </section>
+    `);
+  }
+
+  if (["pool_sizes", "shop_odds", "overview"].includes(category) && data.poolSizes?.copiesByCost) {
+    const costs = Object.keys(data.poolSizes.copiesByCost).sort((a, b) => Number(a) - Number(b));
+    const body = costs.map((cost) => `
+      <tr>
+        <td>${escapeHtml(zh ? `${cost} 费` : `${cost}-cost`)}</td>
+        <td>${escapeHtml(String(data.poolSizes.copiesByCost[cost] ?? "-"))}</td>
+        <td>${escapeHtml(String(data.poolSizes.unitsByCost?.[cost] ?? "-"))}</td>
+        <td>${escapeHtml(String(data.poolSizes.poolByCost?.[cost] ?? "-"))}</td>
+      </tr>
+    `).join("");
+    sections.push(`
+      <section class="detail-section">
+        <h3>${zh ? "卡池张数" : "Pool Sizes"}</h3>
+        <div class="mechanics-table-wrap">
+          <table class="mechanics-table">
+            <thead><tr><th>${zh ? "费用" : "Cost"}</th><th>${zh ? "单卡张数" : "Copies/Unit"}</th><th>${zh ? "英雄数量" : "Units"}</th><th>${zh ? "总卡数" : "Total"}</th></tr></thead>
+            <tbody>${body}</tbody>
+          </table>
+        </div>
+      </section>
+    `);
+  }
+
+  if (category === "level_xp" && data.expPerLevel?.length) {
+    const body = data.expPerLevel.map((row) => `
+      <tr>
+        <td>${escapeHtml(zh ? `${row.level} 级` : `Lv ${row.level}`)}</td>
+        <td>${escapeHtml(String(row.xpToNext ?? 0))}</td>
+        <td>${escapeHtml(String(row.cumulativeXp ?? 0))}</td>
+      </tr>
+    `).join("");
+    sections.push(`
+      <section class="detail-section">
+        <div class="mechanics-table-wrap">
+          <table class="mechanics-table">
+            <thead><tr><th>${zh ? "当前等级" : "Level"}</th><th>${zh ? "升下级所需经验" : "XP to Next"}</th><th>${zh ? "累计经验" : "Cumulative XP"}</th></tr></thead>
+            <tbody>${body}</tbody>
+          </table>
+        </div>
+      </section>
+    `);
+  }
+
+  if (category === "augment_odds" && data.augmentOdds?.combinations?.length) {
+    const h = data.augmentOdds.highlights ?? {};
+    const body = data.augmentOdds.combinations.map((row) => `
+      <tr>
+        <td>${escapeHtml((row.tiers ?? []).join(" / "))}</td>
+        <td>${escapeHtml(`${row.chancePct}%`)}</td>
+      </tr>
+    `).join("");
+    sections.push(`
+      <section class="detail-section">
+        <div class="mechanics-highlights">
+          <span class="mechanics-badge">${escapeHtml(zh ? `三彩局 ${h.allPrismaticPct ?? 0}%` : `All Prismatic ${h.allPrismaticPct ?? 0}%`)}</span>
+          <span class="mechanics-badge">${escapeHtml(zh ? `全金局 ${h.allGoldPct ?? 0}%` : `All Gold ${h.allGoldPct ?? 0}%`)}</span>
+          <span class="mechanics-badge">${escapeHtml(zh ? `至少一彩 ${h.atLeastOnePrismaticPct ?? 0}%` : `>=1 Prismatic ${h.atLeastOnePrismaticPct ?? 0}%`)}</span>
+        </div>
+        <div class="mechanics-table-wrap">
+          <table class="mechanics-table">
+            <thead><tr><th>${zh ? "三轮强化阶位组合（2-1 / 3-2 / 4-2）" : "Augment Tiers"}</th><th>${zh ? "概率" : "Odds"}</th></tr></thead>
+            <tbody>${body}</tbody>
+          </table>
+        </div>
+      </section>
+    `);
+  }
+
+  if (category === "encounters" && data.encounters?.encounters?.length) {
+    const cards = data.encounters.encounters.map((enc) => `
+      <article class="mechanics-tier-card">
+        <header class="mechanics-tier-head"><strong>${escapeHtml(enc.name)}</strong></header>
+        <p class="mechanics-desc">${escapeHtml(enc.description || "-")}</p>
+      </article>
+    `).join("");
+    sections.push(`<section class="detail-section"><div class="mechanics-tier-grid">${cards}</div></section>`);
+  }
+
+  if (category === "loot_orbs" && data.lootOrbs?.orbs?.length) {
+    const cards = data.lootOrbs.orbs.map((orb) => `
+      <article class="mechanics-tier-card">
+        <header class="mechanics-tier-head">
+          <strong>${escapeHtml(orb.name)}</strong>
+          ${orb.goldValue != null ? `<span class="mechanics-badge">${escapeHtml(zh ? `约 ${orb.goldValue} 金币` : `~${orb.goldValue}g`)}</span>` : ""}
+        </header>
+        <ul class="mechanics-option-list">${(orb.outcomes ?? []).map((opt) => (
+          `<li class="mechanics-option-item">${opt.chancePct != null ? `<span class="mechanics-chance">${escapeHtml(`${opt.chancePct}%`)}</span>` : ""}<span>${escapeHtml(opt.summary)}</span></li>`
+        )).join("")}</ul>
+      </article>
+    `).join("");
+    sections.push(`<section class="detail-section"><div class="mechanics-tier-grid">${cards}</div></section>`);
+  }
+
+  if (data.availableRewardTables?.length && (category === "overview" || (category === "trait_rewards" && !data.table))) {
+    const pills = data.availableRewardTables.map((entry) => (
+      `<span class="mechanics-badge">${escapeHtml(`${entry.name}（${entry.tierCount}${zh ? "档" : " tiers"}）`)}</span>`
+    )).join("");
+    sections.push(`
+      <section class="detail-section">
+        <h3>${zh ? "本赛季可查羁绊与机制奖励表" : "Available Reward Tables"}</h3>
+        <div class="mechanics-highlights">${pills}</div>
+      </section>
+    `);
+  }
+
+  const summary = data.answer?.summary ?? data.reactAnswer ?? "";
+  setResponseHtml(`
+    ${resultHeader(title, summary, title)}
+    ${sections.join("")}
+  `);
+}
+
 function renderEntityCatalog(data) {
   const entityType = data.entityType === "trait" ? "trait" : "unit";
   const title = entityType === "unit" ? t("unitCatalog") : t("traitCatalog");
@@ -5153,6 +5327,7 @@ function renderCurrentResult(data) {
   else if (data.type === "unit_details") renderUnitDetails(data);
   else if (data.type === "trait_details") renderTraitDetails(data);
   else if (data.type === "item_details") renderItemDetails(data);
+  else if (data.type === "game_mechanics_tables") renderGameMechanicsTables(data);
   else if (data.type === "unit_item_comparison") renderItemComparison(data);
   else if (["composition_change_evaluation", "composition_replacement_evaluation"].includes(data.type)) renderCompositionChangeEvaluation(data);
   else if (data.type === CompRankingResult.type || data.type === "comp_trends" || data.type === "comp_analysis") renderCompRankings(data);
@@ -5899,6 +6074,7 @@ function hasRenderableNativeEvidence(payload) {
     "unit_details",
     "item_details",
     "trait_details",
+    "game_mechanics_tables",
     "composition_change_evaluation",
     "composition_replacement_evaluation",
     "trait_external_unit_statistics",
@@ -6141,6 +6317,7 @@ function normalizeEndpointPayload(payload) {
     "unit_details",
     "item_details",
     "trait_details",
+    "game_mechanics_tables",
     "composition_change_evaluation",
     "composition_replacement_evaluation",
     "trait_external_unit_statistics",
@@ -6154,7 +6331,7 @@ function normalizeEndpointPayload(payload) {
     "item_carrier_rankings", "unit_item_comparison", "unit_item_rankings", "unit_emblem_rankings",
     "unit_build_completion", "unit_build_rankings", "unit_best_3_items", "unit_builds_batch_results",
     "composition_tactical_details", "comp_analysis", "comp_trends", "comp_rankings", "composition_rankings",
-    "trait_external_unit_statistics", "strategy_video_search_results",
+    "trait_external_unit_statistics", "strategy_video_search_results", "game_mechanics_tables",
     "unit_details", "item_details", "trait_details", "entity_catalog_results"
   ];
   let primaryValue = primaryTypeOrder

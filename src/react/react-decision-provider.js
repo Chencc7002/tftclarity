@@ -219,6 +219,21 @@ function itemQueryGuidance(toolCatalog = [], bridgeContext = null) {
   ].join("\n") }];
 }
 
+function gameMechanicsTablesGuidance(toolCatalog = []) {
+  if (!toolCatalog.some(tool => tool.name === "game_mechanics_tables")) return [];
+  return [{ role: "system", content: [
+    "When game_mechanics_tables is available, use it for TFT rules, probability tables, and trait/mechanic reward tables in the active season instead of guessing or relying on memory:",
+    "- Trait cashout/reward tables (羁绊奖励表/收菜表, e.g. 真实伤害/8比特音乐/高能流行/合奏/离子火花/独立音乐人/崔斯特/棱彩巡演/出土宝藏/金蛋/节拍掉落/作弊码/羁绊阶梯/魔女/德莱文悬赏): call game_mechanics_tables with category='trait_rewards' and tableKey (Chinese or English name), plus optional tier when the user asks about a specific threshold or tier (e.g. 500层/第8档). Omit tableKey if the user asks which reward tables exist.",
+    "- Shop odds by level (刷牌概率/D牌概率): category='shop_odds' (optional level).",
+    "- Bag/pool sizes (卡池张数/每费几张): category='pool_sizes'.",
+    "- Leveling XP & streak income (升级经验/连胜连败经济): category='level_xp'.",
+    "- Augment tier odds (海克斯银金彩概率/三彩局概率): category='augment_odds'.",
+    "- Opening encounters (开局奇遇): category='encounters'.",
+    "- Stage/orb loot tables (战利品法球/白蓝金彩球掉落): category='loot_orbs'.",
+    "Cite the returned evidenceId with reasonCode='sufficient_evidence', report exact returned percentages/tiers/rewards without fabricating missing entries, and present multi-tier reward tables clearly in Markdown."
+  ].join("\n") }];
+}
+
 function emblemRankingGuidance(toolCatalog = []) {
   if (!toolCatalog.some(tool => tool.name === "emblem_rankings")) return [];
   return [{ role: "system", content: [
@@ -447,6 +462,7 @@ function reactDecisionMessages(
       })
     },
     ...emblemRankingGuidance(request.toolCatalog),
+    ...gameMechanicsTablesGuidance(request.toolCatalog),
     ...itemQueryGuidance(request.toolCatalog, state.bridgeContext),
     ...confirmedEntityGuidance(state.question, state.bridgeContext),
     ...equipmentCategoryGuidance(state.question, state.bridgeContext, state.messages),
@@ -519,6 +535,7 @@ function legacyReactDecisionMessages(
   const messages = [
     { role: "system", content: decisionContract(cacheNamespace, tacticalPresentationScope, promptVersion) },
     ...emblemRankingGuidance(request.toolCatalog),
+    ...gameMechanicsTablesGuidance(request.toolCatalog),
     ...itemQueryGuidance(request.toolCatalog, legacyState.bridgeContext),
     ...confirmedEntityGuidance(legacyState.question, legacyState.bridgeContext),
     ...equipmentCategoryGuidance(legacyState.question, legacyState.bridgeContext, legacyState.messages),

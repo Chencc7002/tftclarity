@@ -22,6 +22,7 @@ const DESCRIPTIONS = Object.freeze({
   entity_catalog_query: "Query current TFT units, items or traits with bounded filters or exact normalized name/alias resolution. For natural-language entity names, call this before a details tool and follow resolution.requests[].status; never guess an apiName or silently choose an ambiguous candidate.",
   composition_member_statistics: "Aggregate current composition samples by unit and optionally exclude native members of a target trait. Use for non-trait splash-unit statistics, never emblem-carrier rankings.",
   patch_facts: "Return exact numeric-only official TFT patch facts with patch release time, traceable revision dates and parent links, stable entity IDs, buff/nerf direction, and before/after values. Use this before summarizing patch changes or combining patch facts with statistics. Omit patch only for the current server-scoped patch. This tool provides official facts, not causal or performance conclusions.",
+  game_mechanics_tables: "Return current-season TFT reference tables and probabilities from MetaTFT lookups (server-scoped to the active season/set): shop odds by level (shop_odds), champion bag/pool sizes (pool_sizes), leveling XP and streak income (level_xp), augment tier distribution odds (augment_odds), opening encounters (encounters), stage/orb loot tables (loot_orbs), and trait/mechanic cashout & reward tables (trait_rewards, e.g. True Damage / 8-Bit / Hyperpop / Collab / Ionic Spark / Indie / Twisted Fate / Prismatic Tours / Unearthed Treasure / Golden Egg / Coven / Draven Bounties). Use tableKey (Chinese or English trait/table name) and optional tier/threshold or level to filter. Never guess probabilities or cashout rewards.",
   semantic_search: "Search only the local knowledge index for mechanism_knowledge, patch_note, static_game_knowledge, or explicitly requested video_guide documents. Never use for current statistics, realtime web/video discovery, or strength ranking. Creator advice must stay attributed.",
   strategy_video_search: "Search Bilibili for current TFT strategy-video candidates through the configured MCP adapter. Returns source links, publish-time patch inference, detail availability, interaction signals, fallback metadata, and traceable ranking signals. It does not inspect or validate video content and must never be described as an攻略正确性评分。"
 });
@@ -369,12 +370,31 @@ const CAPABILITIES = Object.freeze({
       goals: ["find_strategy_video"],
       outputs: ["video_candidates", "evidence"]
     })
+  ]),
+  game_mechanics_tables: Object.freeze([
+    Object.freeze({
+      action: "search",
+      allowedEntityTypes: ["trait", "game_concept", "champion", "item", "patch"],
+      allowNoEntities: true,
+      features: ["game_mechanics_tables"],
+      goals: ["find_relevant_data", "explain_concept_or_entity"],
+      outputs: ["results", "evidence"]
+    }),
+    Object.freeze({
+      action: "explain",
+      allowedEntityTypes: ["trait", "game_concept", "champion", "item", "patch"],
+      allowNoEntities: true,
+      features: ["game_mechanics_tables"],
+      goals: ["explain_concept_or_entity"],
+      outputs: ["explanation", "evidence"]
+    })
   ])
 });
 
 const EVIDENCE_TYPES = Object.freeze({
   emblem_rankings: "emblem_statistics",
   emblem_carriers: "emblem_statistics",
+  game_mechanics_tables: "structured_evidence",
   unit_builds: "unit_build_statistics",
   unit_builds_batch: "unit_build_batch_statistics",
   unit_comp_candidates: "composition_candidates",
@@ -447,6 +467,13 @@ const PARAMETER_SCHEMAS = Object.freeze({
     enum: ["top4Rate", "winRate", "avgPlacement", "games"]
   },
   recipeBase: { type: "string", enum: ["craftable", "spatula", "pan", "all"] },
+  category: {
+    type: "string",
+    enum: ["overview", "shop_odds", "pool_sizes", "level_xp", "augment_odds", "encounters", "loot_orbs", "trait_rewards"]
+  },
+  tableKey: { type: "string", minLength: 1, maxLength: 80 },
+  tier: { type: "number", minimum: 0, maximum: 10000000 },
+  level: { type: "integer", minimum: 1, maximum: 11 },
   includeUnits: {
     type: "array",
     maxItems: 3,
