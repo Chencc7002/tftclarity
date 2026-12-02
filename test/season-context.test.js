@@ -114,9 +114,48 @@ test("Set 19 live binds queries to queue 1100 with latest lookup and excludes ol
   assert.equal(catalog.traits.some(trait => trait.apiName === "DA_Riftbeast18"), false);
   assert.equal(catalog.itemByApiName.has("DA_18_EmblemBlackthorn"), false);
   assert.equal(catalog.itemByApiName.has("DA_InfinityEdge"), true);
+  assert.ok(runtime.catalogCache.get([...runtime.catalogCache.keys()][0]).refreshAfter > Date.now());
   lookup._metadata.set = "TFTSet18";
   runtime.catalogCache.clear();
   await assert.rejects(loadRuntimeCatalog(runtime, preferences), { code: "pbe_catalog_unavailable" });
+});
+
+test("Set 19 live catalog uses stale-while-revalidate refresh without blocking callers", async () => {
+  const service = createSeasonContextService();
+  const context = service.resolveForQuery("set19-live");
+  let lookupCalls = 0;
+  const runtime = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    fetchItems: true,
+    catalogMetaTFTClient: {
+      async getItems() { return { data: [{ items: "DA_InfinityEdge" }] }; },
+      async getUnitsUnique() { return { data: [{ units_unique: "DA_Annie19-1" }] }; },
+      async getTraits() { return { data: [{ traits: "DA_Arcanist19_1" }] }; }
+    },
+    compsClient: {
+      async getLatestClusterInfo() { return {}; },
+      async getCompOptions() { return {}; },
+      async getCompBuilds() { return {}; },
+      async getSetLookup() {
+        lookupCalls += 1;
+        return {
+          _metadata: { set: "TFTSet19", patch: "pbe", version: `rls-19.1.${lookupCalls}` },
+          units: [{ apiName: "DA_Annie19", name: "安妮", shopUnit: true, cost: 2 }],
+          traits: [{ apiName: "DA_Arcanist19", name: "法师", effects: [{ minUnits: 2 }] }],
+          items: [{ apiName: "DA_InfinityEdge", name: "无尽之刃" }]
+        };
+      }
+    }
+  });
+  const preferences = { ...context.source, seasonContextId: context.id };
+  const first = await loadRuntimeCatalog(runtime, preferences);
+  assert.equal(lookupCalls, 1);
+  // Simulate soft refresh due while still within hard expiry
+  first.refreshAfter = Date.now() - 1000;
+  const second = await loadRuntimeCatalog(runtime, preferences);
+  assert.equal(second, first);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(lookupCalls, 2);
 });
 
 test("Set 19 live can be selected and queried while disabled S18 and hidden PBE are rejected", () => {

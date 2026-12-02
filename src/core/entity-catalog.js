@@ -13,6 +13,31 @@ import {
 const ENTITY_TYPES = new Set(["unit", "trait"]);
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 200;
+const PINYIN_CACHE = new Map();
+const MAX_PINYIN_CACHE_ENTRIES = 4096;
+
+function cachedPinyinPair(text) {
+  const key = String(text ?? "");
+  if (!key) return ["", ""];
+  const cached = PINYIN_CACHE.get(key);
+  if (cached) return cached;
+  const parts = pinyin(key, { toneType: "none", type: "array" });
+  const pair = [parts.join(""), parts.map((part) => part[0]).join("")];
+  if (PINYIN_CACHE.size >= MAX_PINYIN_CACHE_ENTRIES) PINYIN_CACHE.clear();
+  PINYIN_CACHE.set(key, pair);
+  return pair;
+}
+
+function buildTraitLookupIndex(catalog) {
+  const index = new Map();
+  for (const entry of catalog?.traits ?? []) {
+    for (const label of [entry.zhName, entry.displayName, ...(entry.aliases ?? [])]) {
+      const normalized = normalizedText(label);
+      if (normalized && !index.has(normalized)) index.set(normalized, entry);
+    }
+  }
+  return index;
+}
 
 function integer(value, fallback, min, max) {
   const number = Number(value);
@@ -45,14 +70,11 @@ function publicSource(source) {
   };
 }
 
-function localizedTraitNames(values, catalog, locale) {
+function localizedTraitNames(values, catalog, locale, traitIndex = null) {
+  const lookup = traitIndex ?? buildTraitLookupIndex(catalog);
   return [...new Set((values ?? []).map((value) => {
     const normalized = normalizedText(value);
-    const trait = (catalog?.traits ?? []).find((entry) => (
-      normalizedText(entry.zhName) === normalized
-      || normalizedText(entry.displayName) === normalized
-      || (entry.aliases ?? []).some((alias) => normalizedText(alias) === normalized)
-    ));
+    const trait = lookup.get(normalized) ?? null;
     if (trait) return localizedEntityName(trait, locale, value);
     return normalizeDisplayLocale(locale) === "en-US" && /\p{Script=Han}/u.test(String(value ?? ""))
       ? null
@@ -126,6 +148,7 @@ function unitEntries(catalog, details, options = {}) {
     };
   });
 
+  const traitIndex = buildTraitLookupIndex(catalog);
   return collapseUnitRecords(sourceUnits
     .map(({ unit, official, apiName, aliases }) => {
       const displayOverride = unitDisplayOverrideByApiName.get(apiName);
@@ -133,8 +156,8 @@ function unitEntries(catalog, details, options = {}) {
       const enName = displayOverride?.enName ?? deriveEnglishEntityName({ ...unit, aliases }, apiName);
       const roleZh = localizedRoleLabel(official?.role, "zh-CN") || null;
       const roleEn = localizedRoleLabel(official?.role, "en-US") || null;
-      const traitNamesZh = localizedTraitNames(official?.traitNames, catalog, "zh-CN");
-      const traitNamesEn = localizedTraitNames(official?.traitNames, catalog, "en-US");
+      const traitNamesZh = localizedTraitNames(official?.traitNames, catalog, "zh-CN", traitIndex);
+      const traitNamesEn = localizedTraitNames(official?.traitNames, catalog, "en-US", traitIndex);
       const entry = {
         entityType: "unit",
         apiName,
@@ -170,19 +193,16 @@ function unitEntries(catalog, details, options = {}) {
       ], query);
     })
     .map(({ entry, aliases }) => {
-      const syllables = pinyin(entry.zhName, { toneType: "none", type: "array" });
+      const [fullPinyin, initials] = cachedPinyinPair(entry.zhName);
       const aliasPinyin = aliases
         .filter((alias) => /\p{Script=Han}/u.test(String(alias ?? "")))
-        .flatMap((alias) => {
-          const parts = pinyin(String(alias), { toneType: "none", type: "array" });
-          return [parts.join(""), parts.map((part) => part[0]).join("")];
-        });
+        .flatMap((alias) => cachedPinyinPair(alias));
       return {
         ...entry,
         searchAliases: [...new Set([
           ...aliases,
-          syllables.join(""),
-          syllables.map(part => part[0]).join(""),
+          fullPinyin,
+          initials,
           ...aliasPinyin
         ].filter(Boolean))]
       };

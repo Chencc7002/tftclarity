@@ -20,7 +20,7 @@ import {
 } from "../core/emblem-rankings.js";
 import { normalizeUnitScopeFilter } from "../core/unit-scope-filter.js";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { equipmentSampleReference, sampleReferenceText } from "./equipment-sample-reference.js";
@@ -1407,6 +1407,41 @@ export function safeStaticPath(pathname) {
   const root = resolve(PUBLIC_DIR);
   const target = resolve(root, name);
   return target === root || target.startsWith(`${root}${sep}`) ? target : null;
+}
+
+const STATIC_ASSET_CACHE = new Map();
+
+async function loadCachedStaticAsset(staticPath) {
+  const fileStat = await stat(staticPath);
+  const cached = STATIC_ASSET_CACHE.get(staticPath);
+  if (cached && cached.mtimeMs === fileStat.mtimeMs && cached.size === fileStat.size) {
+    return cached;
+  }
+  const file = await readFile(staticPath);
+  const etag = `"${createHash("sha256").update(file).digest("hex").slice(0, 16)}"`;
+  const entry = {
+    file,
+    etag,
+    type: CONTENT_TYPES.get(extname(staticPath)) ?? "application/octet-stream",
+    mtimeMs: fileStat.mtimeMs,
+    size: fileStat.size
+  };
+  if (STATIC_ASSET_CACHE.size >= 256) STATIC_ASSET_CACHE.clear();
+  STATIC_ASSET_CACHE.set(staticPath, entry);
+  return entry;
+}
+
+function staticAssetCacheControl(url, ext) {
+  if (url.pathname.startsWith("/assets/wallpapers/")) {
+    return "public, max-age=31536000, immutable";
+  }
+  if (ext === ".html") {
+    return "no-cache";
+  }
+  if (url.searchParams.has("v")) {
+    return "public, max-age=604800";
+  }
+  return "public, max-age=300, stale-while-revalidate=86400";
 }
 
 function itemName(apiName, catalog) {
@@ -5317,15 +5352,14 @@ export async function loadRuntimeCatalog(runtime, preferences = {}) {
   });
 
   const key = runtimeCatalogKey(preferences);
+  const now = Date.now();
   const cached = runtime.catalogCache.get(key);
-  if (cached && (!cached.expiresAt || cached.expiresAt > Date.now())) return cached;
-  if (cached) invalidateRuntimeCatalog(runtime, key);
   runtime.catalogLoadPromises ??= new Map();
-  if (runtime.catalogLoadPromises.has(key)) return runtime.catalogLoadPromises.get(key);
-  const generation = runtimeCatalogGeneration(runtime, key);
 
-  const loadPromise = (async () => {
-    const usesLookupCatalog = usesMetaTftLookupDetails(preferences);
+  const runLoad = () => {
+    const generation = runtimeCatalogGeneration(runtime, key);
+    const loadPromise = (async () => {
+      const usesLookupCatalog = usesMetaTftLookupDetails(preferences);
     const entry = {
       catalog: usesLookupCatalog ? createCatalog({ units: [], traits: [], items: [] }) : createCatalog(),
       warning: null,
@@ -5423,7 +5457,13 @@ export async function loadRuntimeCatalog(runtime, preferences = {}) {
           channel: lookupChannel,
           assetResolver: ASSET_RESOLVER
         });
-        entry.expiresAt = Date.now() + 15 * 60 * 1000;
+        const loadedAt = Date.now();
+        if (isPbeQueue) {
+          entry.expiresAt = loadedAt + 15 * 60 * 1000;
+        } else {
+          entry.refreshAfter = loadedAt + 60 * 60 * 1000;
+          entry.expiresAt = loadedAt + 6 * 60 * 60 * 1000;
+        }
       } else if (communityDragonDetails.status === "fulfilled") {
         entry.entityDetails = communityDragonDetails.value;
       } else if (preferences.tftSet) {
@@ -5659,21 +5699,30 @@ export async function loadRuntimeCatalog(runtime, preferences = {}) {
       entry.warning = warnings.length ? warnings.join("；") : null;
     }
 
-    const withAliases = await applyAliasMemory(entry.catalog, entry);
-    if (isRuntimeCatalogGenerationCurrent(runtime, key, generation)) {
-      runtime.catalogCache.set(key, withAliases);
-    }
-    return withAliases;
-  })();
+      const withAliases = await applyAliasMemory(entry.catalog, entry);
+      if (isRuntimeCatalogGenerationCurrent(runtime, key, generation)) {
+        runtime.catalogCache.set(key, withAliases);
+      }
+      return withAliases;
+    })();
 
-  runtime.catalogLoadPromises.set(key, loadPromise);
-  try {
-    return await loadPromise;
-  } finally {
-    if (runtime.catalogLoadPromises.get(key) === loadPromise) {
-      runtime.catalogLoadPromises.delete(key);
+    runtime.catalogLoadPromises.set(key, loadPromise);
+    return loadPromise.finally(() => {
+      if (runtime.catalogLoadPromises.get(key) === loadPromise) {
+        runtime.catalogLoadPromises.delete(key);
+      }
+    });
+  };
+
+  if (cached && (!cached.expiresAt || cached.expiresAt > now)) {
+    if (cached.refreshAfter && cached.refreshAfter <= now && !runtime.catalogLoadPromises.has(key)) {
+      runLoad().catch(() => {});
     }
+    return cached;
   }
+  if (cached) invalidateRuntimeCatalog(runtime, key);
+  if (runtime.catalogLoadPromises.has(key)) return runtime.catalogLoadPromises.get(key);
+  return runLoad();
 }
 
 export async function prewarmSmallWindowCatalog(runtime) {
@@ -12140,11 +12189,14 @@ export function createSmallWindowHandler(options = {}) {
       }
 
       if (req.method === "GET" && url.pathname === "/api/item-icons") {
-        return sendJson(res, 200, await handleItemIconsRequest(runtime, url.searchParams.get("seasonContextId")));
+        const payload = await handleItemIconsRequest(runtime, url.searchParams.get("seasonContextId"));
+        res.setHeader("cache-control", "public, max-age=120, stale-while-revalidate=600");
+        return sendJson(res, 200, payload);
       }
 
       if (req.method === "GET" && url.pathname === "/api/entity-catalog") {
-        return sendJson(res, 200, await handleEntityCatalogRequest(runtime, {
+        const refresh = url.searchParams.get("refresh") === "1";
+        const payload = await handleEntityCatalogRequest(runtime, {
           entityType: url.searchParams.get("type"),
           query: url.searchParams.get("query") ?? undefined,
           cost: url.searchParams.get("cost") ?? undefined,
@@ -12155,8 +12207,12 @@ export function createSmallWindowHandler(options = {}) {
           limit: url.searchParams.get("limit") ?? undefined,
           seasonContextId: url.searchParams.get("seasonContextId") ?? undefined,
           locale: url.searchParams.get("locale") ?? undefined,
-          refresh: url.searchParams.get("refresh") === "1"
-        }));
+          refresh
+        });
+        if (!refresh) {
+          res.setHeader("cache-control", "public, max-age=120, stale-while-revalidate=600");
+        }
+        return sendJson(res, 200, payload);
       }
 
       if (req.method === "GET" && url.pathname === "/api/entity-details") {
@@ -12578,17 +12634,20 @@ export function createSmallWindowHandler(options = {}) {
         });
       }
 
-      const file = await readFile(staticPath);
-      const type = CONTENT_TYPES.get(extname(staticPath)) ?? "application/octet-stream";
+      const asset = await loadCachedStaticAsset(staticPath);
       const headers = {
-        "content-type": type,
-        "content-length": file.length
+        "content-type": asset.type,
+        "etag": asset.etag,
+        "cache-control": staticAssetCacheControl(url, extname(staticPath))
       };
-      if (url.pathname.startsWith("/assets/wallpapers/")) {
-        headers["cache-control"] = "public, max-age=31536000, immutable";
+      const ifNoneMatch = String(req.headers["if-none-match"] ?? "").trim();
+      if (ifNoneMatch && (ifNoneMatch === asset.etag || ifNoneMatch === `W/${asset.etag}` || ifNoneMatch === "*")) {
+        res.writeHead(304, headers);
+        return res.end();
       }
+      headers["content-length"] = asset.file.length;
       res.writeHead(200, headers);
-      return res.end(file);
+      return res.end(asset.file);
     } catch (error) {
       if (error.code === "ENOENT") {
         return sendJson(res, 404, {
