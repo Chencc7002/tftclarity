@@ -906,8 +906,19 @@ function buildMergedAgentSteps(events = [], data = null, { completed = false, lo
       continue;
     }
 
+    if (phase === "decision_rejected" && tool) {
+      for (let i = steps.length - 1; i >= 0; i -= 1) {
+        if (steps[i].kind === "tool" && steps[i].tool === String(tool) && steps[i].status === "running" && !steps[i].started) {
+          steps.splice(i, 1);
+          break;
+        }
+      }
+      continue;
+    }
+
     if (phase === "tool_started" && tool) {
-      ensureToolStep(tool, iteration);
+      const step = ensureToolStep(tool, iteration);
+      step.started = true;
       continue;
     }
 

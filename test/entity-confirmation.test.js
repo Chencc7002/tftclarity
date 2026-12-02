@@ -784,8 +784,9 @@ test("ReactLoop blocks unnecessary season/version ask_user when seasonContextId 
   const { buildPbeLookupDetails } = await import("../src/data/communitydragon-entity-details.js");
   const { createTftToolHandlers } = await import("../src/domain/tft/tool-handler-factory.js");
 
+  const freshNow = new Date().toISOString();
   const pbeDetails = buildPbeLookupDetails({
-    _metadata: { set: "TFTSet19", patch: "pbe", release: "19.1.pbe", generated: "2026-12-01T00:00:00Z" },
+    _metadata: { set: "TFTSet19", patch: "pbe", release: "19.1.pbe", generated: freshNow },
     units: [
       {
         apiName: "DA_Sona19",
@@ -899,4 +900,144 @@ test("ReactLoop blocks unnecessary season/version ask_user when seasonContextId 
   assert.equal(result.status, "completed");
   assert.match(result.answer, /10 级/);
   assert.match(result.answer, /灵光一闪/);
+});
+
+test("Set 19 PBE item_details extracts rendered effect and stats so item_carrier_rankings workflow completes", async () => {
+  const { buildPbeLookupDetails } = await import("../src/data/communitydragon-entity-details.js");
+  const { createTftToolHandlers } = await import("../src/domain/tft/tool-handler-factory.js");
+
+  const freshNow = new Date().toISOString();
+  const pbeDetails = buildPbeLookupDetails({
+    _metadata: { set: "TFTSet19", patch: "pbe", release: "19.1.pbe", generated: freshNow },
+    units: [{ apiName: "DA_Yasuo19", name: "亚索", cost: 4, shopUnit: true, traits: ["真实伤害"], ability: { name: "斩钢闪", desc: "造成伤害。" } }],
+    traits: [{ apiName: "DA_TrueDamage19", name: "真实伤害", type: "origin", desc: "造成真实伤害", effects: [{ minUnits: 2, desc: "(2) 15%" }] }],
+    items: [
+      { apiName: "DA_Component_BFSword", name: "暴风大剑", desc: "+<TFTCurveTable row=\"AD%\" format=\"percent\"/>物理加成", composition: [], curveValues: { "AD%": [[1, 0.1]] } },
+      { apiName: "DA_Component_ChainVest", name: "锁子甲", desc: "+<TFTCurveTable row=\"Armor\"/>护甲", composition: [], curveValues: { Armor: [[1, 20]] } },
+      {
+        apiName: "DA_EdgeOfNight",
+        name: "夜之锋刃",
+        en_name: "Edge of Night",
+        desc: "在<TFTCurveTable row=\"HPPercentageToProcAt\" format=\"percent\"/>生命值时，短暂变为不可被选取状态、摆脱负面效果并回复<TFTCurveTable row=\"MissingHPHeal\" format=\"percent\"/>已损失生命值。",
+        statLine: "<TFTCurveTable row=\"AttackDamage\" icon=\"icon.AD\" format=\"percent\" type=\"stat\"/> <TFTCurveTable row=\"Armor\" icon=\"icon.Armor\" type=\"stat\"/>",
+        composition: ["DA_Component_BFSword", "DA_Component_ChainVest"],
+        curveValues: {
+          HPPercentageToProcAt: [[1, 0.4]],
+          MissingHPHeal: [[1, 0.15]],
+          AttackDamage: [[1, 0.1]],
+          Armor: [[1, 20]]
+        }
+      }
+    ]
+  }, { tftSet: "TFTSet19", locale: "zh_cn" });
+
+  const edge = pbeDetails.items.get("DA_EdgeOfNight");
+  assert.ok(edge);
+  assert.match(edge.effect, /\+10%攻击力/);
+  assert.match(edge.effect, /\+20护甲/);
+  assert.match(edge.effect, /在40%生命值时.*回复15%已损失生命值/);
+
+  const registry = new ToolRegistry(createStructuredToolDefinitions());
+  const toolExecutor = new ToolExecutor({ registry });
+  const tftHandlers = createTftToolHandlers({
+    seasonContext: { id: "set19-pbe", currentPatch: "current" },
+    loadOfficialEntityDetails: async () => pbeDetails,
+    loadOfficialItemDetails: async () => pbeDetails.items
+  });
+  const handlersMap = tftHandlers.handlers ?? tftHandlers;
+  const itemDetailEv = await handlersMap.item_details({ apiName: "DA_EdgeOfNight" });
+  assert.equal(itemDetailEv.status, "found");
+  assert.match(itemDetailEv.facts.effect, /40%生命值/);
+
+  let step = 0;
+  let seq = 0;
+  const loop = new ReactLoop({
+    registry,
+    toolExecutor,
+    decisionProvider: async () => {
+      step += 1;
+      if (step === 1) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "call_tool",
+            tool: "entity_catalog_query",
+            arguments: { entityType: "item", filters: { names: ["夜之锋刃"] } },
+            purposeCode: "retrieve_entity_details"
+          }
+        };
+      }
+      if (step === 2) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "call_tool",
+            tool: "item_carrier_rankings",
+            arguments: { item: "DA_EdgeOfNight" },
+            purposeCode: "retrieve_current_statistics"
+          }
+        };
+      }
+      if (step === 3) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "call_tool",
+            tool: "item_details",
+            arguments: { apiName: "DA_EdgeOfNight" },
+            purposeCode: "retrieve_entity_details"
+          }
+        };
+      }
+      return {
+        action: {
+          schemaVersion: "react-action.v1",
+          type: "finish",
+          answer: "夜之锋刃在40%生命值时可短暂不可被选取并回复15%已损失生命值；当前亚索携带样本1200场，前四率56.2%，平均名次4.12。",
+          evidenceIds: ["ev-2", "ev-3"],
+          reasonCode: "sufficient_evidence",
+          narrative: null
+        }
+      };
+    },
+    handlers: {
+      entity_catalog_query: async () => ({
+        type: "entity_catalog_results",
+        entityType: "item",
+        updatedAt: freshNow,
+        resolution: {
+          status: "resolved",
+          requests: [{
+            input: "夜之锋刃",
+            status: "resolved",
+            candidates: [{ apiName: "DA_EdgeOfNight", name: "夜之锋刃", category: "ordinary_completed" }]
+          }]
+        },
+        results: [{ apiName: "DA_EdgeOfNight", name: "夜之锋刃", category: "ordinary_completed" }]
+      }),
+      item_carrier_rankings: async () => ({
+        type: "item_carrier_rankings",
+        updatedAt: freshNow,
+        item: { apiName: "DA_EdgeOfNight", name: "夜之锋刃" },
+        carriers: [{ unit: { apiName: "DA_Yasuo19", name: "亚索" }, stats: { games: 1200, avg: 4.12, top4: 56.2, win: 14.5 } }],
+        source: { provider: "metatft", updatedAt: freshNow }
+      }),
+      item_details: handlersMap.item_details
+    }
+  });
+
+  const result = await loop.run({
+    input: "夜之锋刃",
+    seasonContextId: "set19-pbe",
+    messages: [
+      { role: "user", content: "夜之锋刃适合谁带" },
+      { role: "assistant", content: "“夜之锋刃”可能指多件装备，请确认具体装备：夜之锋刃、光明版夜之锋刃。" }
+    ]
+  }, {
+    createEvidenceId: () => `ev-${++seq}`
+  });
+
+  assert.equal(result.status, "completed");
+  assert.match(result.answer, /夜之锋刃/);
+  assert.match(result.answer, /亚索/);
 });

@@ -6,14 +6,18 @@ const name = (value) => typeof value === "string" ? text(value)
   : text(value?.displayName ?? value?.name ?? value?.apiName);
 const finite = (value) => typeof value === "number" && Number.isFinite(value);
 const percent = (value) => finite(value) && value >= 0 && value <= 1 ? `${(value * 100).toFixed(1)}%` : null;
+const percent100 = (value) => finite(value) && value >= 0 && value <= 100 ? `${Number(value.toFixed(1))}%` : null;
 
 function metrics(value = {}) {
   value ??= {};
+  const avgVal = value.avgPlacement ?? value.averagePlacement ?? value.avg;
+  const top4Text = percent(value.top4Rate) ?? percent100(value.top4);
+  const winText = percent(value.winRate) ?? percent100(value.win);
   return [
     finite(value.games ?? value.samples) ? `样本 ${value.games ?? value.samples}` : null,
-    finite(value.avgPlacement ?? value.averagePlacement) ? `平均名次 ${value.avgPlacement ?? value.averagePlacement}` : null,
-    percent(value.top4Rate) ? `前四率 ${percent(value.top4Rate)}` : null,
-    percent(value.winRate) ? `登顶率 ${percent(value.winRate)}` : null
+    finite(avgVal) ? `平均名次 ${avgVal}` : null,
+    top4Text ? `前四率 ${top4Text}` : null,
+    winText ? `登顶率 ${winText}` : null
   ].filter(Boolean).join("，");
 }
 
@@ -77,6 +81,21 @@ export function partialEvidenceSummary(entries = []) {
         }
       }
     }
+    if (["item_carrier_rankings", "emblem_carriers"].includes(entry.toolName)) {
+      const itemLabel = name(value.item) || text(value.query?.itemName ?? value.query?.item) || "该装备";
+      const carriers = list(value.carriers ?? value.results);
+      if (carriers.length) {
+        const topCarriers = carriers.slice(0, 5).map((row) => {
+          const carrierName = name(row.unit) || name(row);
+          if (!carrierName) return null;
+          const rowStats = metrics(row.stats ?? row);
+          return `${carrierName}${rowStats ? `（${rowStats}）` : ""}`;
+        }).filter(Boolean);
+        if (topCarriers.length) {
+          add(entry, `${itemLabel}当前已返回的携带者表现：${topCarriers.join("；")}。`);
+        }
+      }
+    }
     if (["unit_details", "item_details", "trait_details"].includes(entry.toolName)
       && ["found", "partial"].includes(value.status)) {
       const label = name(value), facts = value.facts ?? {};
@@ -114,6 +133,7 @@ export function buildPartialEvidenceAnswer(entries, { fallback = null, observati
   const findings = [...new Set([...summary.findings, ...(fallback?.findings ?? (fallback?.answer ? [fallback.answer] : []))])];
   const limitations = [...summary.limitations, explanation];
   const toolLabels = { unit_builds: "英雄出装统计", unit_builds_batch: "成员出装统计",
+    item_carrier_rankings: "装备携带者统计", emblem_carriers: "转职携带者统计",
     unit_details: "英雄详细资料", item_details: "装备属性与效果", item_details_batch: "装备属性与效果",
     comps_rankings: "阵容统计", composition_tactical_details: "阵容站位、过渡与强化符文", semantic_search: "攻略与机制资料" };
   const latest = new Map();

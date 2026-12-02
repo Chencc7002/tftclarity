@@ -113,3 +113,24 @@ test("rich-text presentation preserves findings/gaps ordering and escapes source
   assert.match(html, /&lt;img/u);
   assert.doesNotMatch(html, /<img/u);
 });
+
+test("item_carrier_rankings evidence is surfaced under confirmed findings when item_details is missing", () => {
+  const carrierEntry = {
+    evidenceId: "carrier-1",
+    toolName: "item_carrier_rankings",
+    value: {
+      type: "item_carrier_rankings",
+      item: { apiName: "DA_EdgeOfNight", name: "夜之锋刃" },
+      carriers: [
+        { unit: { apiName: "DA_Yasuo19", name: "亚索" }, stats: { games: 1200, avg: 4.12, top4: 56.2, win: 14.5 } }
+      ]
+    }
+  };
+  const result = buildPartialEvidenceAnswer([carrierEntry], {
+    explanation: "装备属性与效果尚未加载完成。"
+  });
+  assert.match(result.answer, /夜之锋刃当前已返回的携带者表现：亚索/u);
+  assert.match(result.answer, /56\.2%/u);
+  assert.doesNotMatch(result.answer, /当前有效证据尚不足以形成可直接回答问题的具体结论/u);
+  assert.deepEqual(result.evidenceIds, ["carrier-1"]);
+});

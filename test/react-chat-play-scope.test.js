@@ -893,3 +893,89 @@ test("unit build recommendation keeps core top-3 cards intact and exposes up to 
   assert.ok(promptText.includes("unit_build_rankings"));
   assert.ok(!promptText.includes("extraBuilds"), "extraBuilds must be stripped from model prompt messages");
 });
+
+test("condition chip edit 修改样本≥100： 0 continues prior Set 19 single-unit equipment query with minSamples=0", async () => {
+  const { parseMinSamples } = await import("../src/core/query-parser.js");
+  assert.equal(parseMinSamples("修改样本≥100： 0"), 0);
+  assert.equal(parseMinSamples("修改样本≥100：50"), 50);
+  assert.equal(parseMinSamples("Change Samples >= 100: 0"), 0);
+  assert.equal(parseMinSamples("样本≥30"), 30);
+  assert.equal(parseMinSamples("不设样本门槛"), 0);
+
+  const cacheStore = new MemoryCacheStore();
+  const scope = "visitor-rakan";
+  const rakanCatalog = createCatalog({
+    units: [
+      { apiName: "DA_Rakan19", zhName: "洛", enName: "Rakan", cost: 3, traits: ["幻灵战队"], aliases: ["洛"], current: true },
+      { apiName: "DA_AkaliKDA", zhName: "K/DA 阿卡丽", enName: "Akali", cost: 4, traits: ["K/DA"], aliases: ["阿卡丽"], current: true },
+      { apiName: "DA_AkaliTrueDamage", zhName: "真实伤害 阿卡丽", enName: "Akali", cost: 4, traits: ["真实伤害"], aliases: ["阿卡丽"], current: true }
+    ],
+    traits: [],
+    items: []
+  });
+
+  await cacheStore.addQueryEvent({
+    queryId: "rakan-q1",
+    visitorScope: scope,
+    conversationId: "conv-rakan",
+    seasonContextId: "set19-pbe",
+    input: "洛出装",
+    resultType: "unit_build_rankings",
+    query: { intent: "unit_build_rankings", unit: "DA_Rakan19", unitName: "洛", minSamples: 100 },
+    response: {
+      ok: true,
+      type: "unit_build_rankings",
+      unit: { apiName: "DA_Rakan19", name: "洛" },
+      query: {
+        intent: "unit_build_rankings",
+        unit: "DA_Rakan19",
+        unitName: "洛",
+        minSamples: 100,
+        constraints: {
+          unit: { value: "DA_Rakan19", source: "current_input" },
+          min_samples: { value: 100, source: "system_default" }
+        }
+      },
+      cards: [{ title: "方案1", items: [{ apiName: "DA_WarmogsArmor", name: "狂徒铠甲" }], stats: { games: 240, avg: 4.1, top4: 55.2, win: 12.1 } }]
+    }
+  });
+
+  const capturedUnitBuildCalls = [];
+  const runtime = createSmallWindowRuntime({
+    cacheStore,
+    catalog: rakanCatalog,
+    reactToolHandlers: {
+      unit_builds: async (args) => {
+        capturedUnitBuildCalls.push(args);
+        return {
+          type: "unit_build_rankings",
+          unit: { apiName: "DA_Rakan19", name: "洛" },
+          query: { intent: "unit_build_rankings", unit: "DA_Rakan19", unitName: "洛", minSamples: args.minSamples ?? 100 },
+          cards: [{ title: "方案1", items: [{ apiName: "DA_WarmogsArmor", name: "狂徒铠甲" }], stats: { games: 12, avg: 3.8, top4: 60.0, win: 16.7 } }],
+          source: { provider: "metatft", updatedAt: new Date().toISOString() }
+        };
+      }
+    },
+    reactDecisionProvider: async ({ state }) => ({
+      schemaVersion: "react-action.v1",
+      type: "finish",
+      answer: "已将最低样本门槛调整为 0：洛参考出装为狂徒铠甲（样本 12 场，平均名次 3.8，前四率 60%）。样本较少，仅供参考。",
+      evidenceIds: [state.evidence[0].evidenceId],
+      reasonCode: "sufficient_evidence",
+      narrative: null
+    })
+  });
+
+  const { payload } = await handleReactChatRequest({
+    input: "修改样本≥100： 0",
+    seasonContextId: "set19-pbe",
+    conversationId: "conv-rakan",
+    historyQueryIds: ["rakan-q1"]
+  }, runtime, { visitor: { scope } });
+
+  assert.equal(payload.status, "completed", JSON.stringify(payload));
+  assert.equal(capturedUnitBuildCalls.length, 1);
+  assert.equal(capturedUnitBuildCalls[0].unit, "DA_Rakan19");
+  assert.equal(capturedUnitBuildCalls[0].minSamples, 0);
+  assert.match(payload.answer, /样本 12 场/);
+});

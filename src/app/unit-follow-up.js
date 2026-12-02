@@ -1,5 +1,15 @@
 import { createHash } from "node:crypto";
+import { parseDays, parseItemCount, parseMinSamples, parseRankFilter, parseStarLevels } from "../core/query-parser.js";
 import { akaliForm, akaliSelection, currentSelectionText } from "../react/entity-confirmation.js";
+
+const SINGLE_UNIT_EQUIPMENT_TYPES = new Set([
+  "unit_build_rankings",
+  "unit_best_3_items",
+  "unit_item_rankings",
+  "unit_emblem_rankings",
+  "unit_build_completion",
+  "unit_item_comparison"
+]);
 
 const EQUIPMENT_TYPES = new Set(["unit_builds", "unit_builds_batch", "unit_builds_batch_results", "unit_best_3_items", "unit_build_rankings", "unit_item_rankings", "unit_emblem_rankings", "unit_build_completion", "unit_item_comparison"]);
 const COMPOSITION_TYPES = new Set(["comps_rankings", "comps_analysis", "comp_rankings", "comp_analysis", "composition_rankings"]);
@@ -196,13 +206,131 @@ async function originalCitations(record, request, runtime, scope, now) {
   return { record: original, citedIds: new Set([origin.originEvidenceId]) };
 }
 
+function parseEquipmentConditionEdit(rawInput) {
+  const text = String(rawInput ?? "").trim();
+  if (!text || text.length > 80) return null;
+  const startsWithConditionCue = /^(?:修改|改成|改为|调整|设为|设置|取消|移除|关闭|不设|不要|(?:最低)?样本(?:>=|≥|大于等于|不少于|至少|下限|门槛|限制|数|量)?(?:\s*\d{1,6})?\s*(?:[:：=]|改为|改成|设为|调整为|变成)|样本(?:不限|无下限)|(?:无|没有)样本(?:下限|门槛|限制)|change\s+)/iu.test(text);
+  if (!startsWithConditionCue) return null;
+  const scrubbed = text.replace(/^(?:修改|change\s+)\d+\s*(?:件完整出装|completed\s+items)\s*[:：=]/iu, "修改件数：");
+  if (/(?:阵容|装备|英雄|棋子|羁绊|神器|光明|转职|纹章|视频|攻略|\bcomp\b|\btrait\b|\bartifact\b|\bradiant\b|\bemblem\b)/iu.test(scrubbed)) {
+    return null;
+  }
+  const edits = {};
+  const minSamples = parseMinSamples(text);
+  if (minSamples !== undefined) edits.minSamples = minSamples;
+  const days = parseDays(text);
+  if (days !== undefined) edits.days = days;
+  const starLevels = parseStarLevels(text);
+  if (starLevels.length) edits.starLevel = starLevels;
+  const tail = text.includes("：") || text.includes(":")
+    ? text.split(/[：:]/u).slice(1).join(":").trim() || text
+    : text;
+  const rank = parseRankFilter(tail) ?? parseRankFilter(text);
+  if (rank?.length) edits.rank = rank;
+  if (/(?:完整出装|completed\s+items)/iu.test(text)) {
+    const itemCount = parseItemCount(text);
+    if (itemCount !== undefined) edits.itemCount = itemCount;
+  }
+  return Object.keys(edits).length ? edits : null;
+}
+
+function hasExplicitPriorConstraint(query, key) {
+  const sources = new Set(["current_input", "conversation", "user", "session"]);
+  return Boolean(
+    query?.assumptions?.some((a) => a.key === key && sources.has(a.origin))
+    || sources.has(query?.constraints?.[key]?.source)
+  );
+}
+
+function buildPriorEquipmentFilters(query = {}) {
+  const filters = {};
+  for (const [key, source, arg] of [
+    ["star_level", "starLevel", "starLevel"],
+    ["days", "days", "days"],
+    ["rank_filter", "rankFilter", "rank"],
+    ["min_samples", "minSamples", "minSamples"],
+    ["item_count", "itemCount", "itemCount"]
+  ]) {
+    if (query[source] != null && hasExplicitPriorConstraint(query, key)) {
+      filters[arg] = query[source];
+    }
+  }
+  if (Array.isArray(query.itemCategories) && query.itemCategories.length) {
+    filters.itemCategories = [...query.itemCategories];
+  }
+  if (query.itemPolicy && (query.itemPolicy !== "ordinary_only" || hasExplicitPriorConstraint(query, "item_policy"))) {
+    filters.itemPolicy = query.itemPolicy;
+  }
+  if (Array.isArray(query.lockedItems) && query.lockedItems.length) {
+    filters.lockedItems = [...query.lockedItems];
+  } else if (Array.isArray(query.ownedItems) && query.ownedItems.length) {
+    filters.lockedItems = [...query.ownedItems];
+  }
+  if (Array.isArray(query.excludedItems) && query.excludedItems.length) {
+    filters.excludedItems = [...query.excludedItems];
+  }
+  if (Array.isArray(query.comparisonItems) && query.comparisonItems.length) {
+    filters.comparisonItems = [...query.comparisonItems];
+  }
+  if (query.performanceItem) filters.performanceItem = query.performanceItem;
+  if (Array.isArray(query.traitFilters) && query.traitFilters.length) {
+    filters.traitFilters = [...query.traitFilters];
+  }
+  if (Array.isArray(query.includeUnits) && query.includeUnits.length) {
+    filters.includeUnits = [...query.includeUnits];
+  }
+  if (Array.isArray(query.excludeUnits) && query.excludeUnits.length) {
+    filters.excludeUnits = [...query.excludeUnits];
+  }
+  const explicitComp = typeof query.comp === "string"
+    ? query.comp
+    : query.comp?.value?.selection === "explicit"
+      ? query.comp.value.name
+      : null;
+  if (explicitComp) filters.comp = explicitComp;
+  return filters;
+}
+
 export async function loadEquipmentQueryContinuation(request, runtime, scope, now) {
-  if (runtime.sessionMetricReviewMode === "off") return null;
-  const text = request.input.trim();
-  const star = /^(?:那|那么)?(?:如果)?(?:换成?|改成?|看)?([一二三123])星(?:的)?[呢啊？?。]*$/u.exec(text);
-  if (!star && !CORE_BUILD_FOLLOW_UP.test(text)) return null;
-  const [record] = await loadFollowUpRecords({ ...request, historyQueryIds: request.historyQueryIds.slice(-1) }, runtime, scope, now);
+  const text = String(request.input ?? "").trim();
+  const conditionEdit = parseEquipmentConditionEdit(text);
+  if (!conditionEdit && runtime.sessionMetricReviewMode === "off") return null;
+  const star = !conditionEdit
+    ? /^(?:那|那么)?(?:如果)?(?:换成?|改成?|看)?([一二三123])星(?:的)?[呢啊？?。]*$/u.exec(text)
+    : null;
+  if (!conditionEdit && !star && !CORE_BUILD_FOLLOW_UP.test(text)) return null;
+  const [record] = await loadFollowUpRecords({ ...request, historyQueryIds: (request.historyQueryIds ?? []).slice(-1) }, runtime, scope, now);
   if (!usable(record?.response)) return null;
+
+  if (conditionEdit) {
+    if (Array.isArray(record.response.evidence)) {
+      const origin = await originalCitations(record, request, runtime, scope, now);
+      if (!origin) return null;
+      const trusted = list(origin.record.response.evidence).filter(entry => origin.citedIds.has(entry.evidenceId)
+        && entry.temporalStatus !== "historical" && entry.metadata?.temporalStatus !== "historical" && hasValidStoredEvidenceSnapshot(entry));
+      const subject = singleEquipmentResultSubject({ evidence: trusted });
+      if (!subject) return null;
+      const rankings = trusted.filter(entry => entry.toolName === "unit_builds" && entry.value?.query?.unit === subject.apiName);
+      if (rankings.length !== 1) return null;
+      const priorFilters = buildPriorEquipmentFilters(rankings[0].value.query);
+      return { ...subject, kind: "equipment_condition_edit", filters: { ...priorFilters, ...conditionEdit } };
+    }
+    if (SINGLE_UNIT_EQUIPMENT_TYPES.has(record.response.type)) {
+      const apiName = unitId(record.response.unit) ?? record.response.query?.unit;
+      const name = record.response.unit?.name ?? record.response.unit?.zhName ?? record.response.query?.unitName;
+      if (!apiName || !name || !unitResultCoverage(record.response, apiName).equipment) return null;
+      const priorFilters = buildPriorEquipmentFilters(record.response.query);
+      return {
+        entityType: "unit",
+        apiName,
+        name,
+        kind: "equipment_condition_edit",
+        filters: { ...priorFilters, ...conditionEdit }
+      };
+    }
+    return null;
+  }
+
   const origin = await originalCitations(record, request, runtime, scope, now);
   if (!origin) return null;
   const trusted = list(origin.record.response.evidence).filter(entry => origin.citedIds.has(entry.evidenceId)

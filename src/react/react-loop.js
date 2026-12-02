@@ -902,11 +902,20 @@ function validateUnitBuildsAction(action, ledger, request = {}) {
     ? String(request.semanticAdvisory?.subject?.resolvedId ?? "")
     : "";
   const continuation = request.bridgeContext?.view?.equipmentQueryContinuation;
-  if (!resolvedCatalogEntity(entries, "unit", unitApiName) && controlledUnitPlayId !== unitApiName && continuation?.apiName !== unitApiName) {
+  const continuationMatchesUnit = continuation?.apiName === unitApiName;
+  const continuationItems = continuationMatchesUnit
+    ? new Set([
+      ...(continuation.filters?.lockedItems ?? []),
+      ...(continuation.filters?.excludedItems ?? []),
+      ...(continuation.filters?.comparisonItems ?? []),
+      continuation.filters?.performanceItem
+    ].map((value) => String(value ?? "").trim()).filter(Boolean))
+    : new Set();
+  if (!resolvedCatalogEntity(entries, "unit", unitApiName) && controlledUnitPlayId !== unitApiName && !continuationMatchesUnit) {
     errors.push("unit_builds unit requires prior exact unit entity_catalog_query resolution");
   }
   for (const apiName of itemApiNames) {
-    if (!resolvedCatalogItem(entries, apiName)) {
+    if (!resolvedCatalogItem(entries, apiName) && !continuationItems.has(apiName)) {
       errors.push(`unit_builds item requires prior exact item entity_catalog_query resolution: ${apiName}`);
     }
   }
@@ -920,6 +929,7 @@ function validateUnitBuildsAction(action, ledger, request = {}) {
   if (
     performanceItem
     && resolvedCatalogItem(entries, performanceItem)
+    && !(continuationMatchesUnit && continuation.filters?.performanceItem === performanceItem)
     && !currentRequestMentionsCatalogItem(entries, performanceItem, request)
   ) {
     errors.push(

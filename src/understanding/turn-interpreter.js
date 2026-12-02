@@ -1,7 +1,7 @@
 import { linkTaskFrameEntities } from "./entity-linker.js";
 import { normalizeContextualTurnDelta } from "./context-reducer.js";
 import { parseSemanticTask } from "./semantic-task-parser.js";
-import { parseRankFilter } from "../core/query-parser.js";
+import { parseDays, parseItemCount, parseMinSamples, parseRankFilter, parseStarLevels } from "../core/query-parser.js";
 import { createTaskFrame } from "./task-frame.js";
 import {
   createTurnDelta,
@@ -250,12 +250,49 @@ function explicitRankModificationDelta(currentMessage, state) {
   if (!/^(?:修改|改成|改为|调整|只看|仅看|限定|段位(?:改成|改为|设为))/u.test(input)) return null;
   // A turn that explicitly names a new query surface remains a task switch.
   if (/(?:阵容|出装|装备|英雄|棋子|羁绊|神器|光明)/u.test(input)) return null;
-  const rank = parseRankFilter(input);
+  const tail = input.includes("：") || input.includes(":")
+    ? input.split(/[：:]/u).slice(1).join(":").trim() || input
+    : input;
+  const rank = parseRankFilter(tail) ?? parseRankFilter(input);
   if (!rank?.length) return null;
   return createTurnDelta({
     dialogueAct: "modify",
     taskRelation: "modify",
     constraintOperations: [{ operation: "set", field: "rank", value: rank }],
+    confidence: 1
+  });
+}
+
+function explicitConditionModificationDelta(currentMessage, state) {
+  const input = String(currentMessage ?? "").trim();
+  if (!state?.activeTask?.taskFrame || state?.pendingClarification) return null;
+  if (!/^(?:修改|改成|改为|调整|设为|设置|取消|移除|关闭|不设|不要|(?:最低)?样本|星级|天数|change\s+)/iu.test(input)) return null;
+  const withoutChipLabel = input.replace(/^(?:修改|change\s+)\d+\s*(?:件完整出装|completed\s+items)\s*[:：=]/iu, "修改件数：");
+  if (/(?:阵容|出装|装备|英雄|棋子|羁绊|神器|光明)/u.test(withoutChipLabel)) return null;
+  const operations = [];
+  const minSamples = parseMinSamples(input);
+  if (minSamples !== undefined) {
+    operations.push({ operation: "set", field: "minSamples", value: minSamples });
+  }
+  const days = parseDays(input);
+  if (days !== undefined) {
+    operations.push({ operation: "set", field: "days", value: days });
+  }
+  const starLevels = parseStarLevels(input);
+  if (starLevels.length === 1) {
+    operations.push({ operation: "set", field: "starLevel", value: starLevels[0] });
+  } else if (starLevels.length > 1) {
+    operations.push({ operation: "set", field: "starLevel", value: starLevels });
+  }
+  const itemCount = parseItemCount(input);
+  if (itemCount !== undefined && /(?:完整出装|completed\s+items)/iu.test(input)) {
+    operations.push({ operation: "set", field: "itemCount", value: itemCount });
+  }
+  if (!operations.length) return null;
+  return createTurnDelta({
+    dialogueAct: "modify",
+    taskRelation: "modify",
+    constraintOperations: operations,
     confidence: 1
   });
 }
@@ -962,6 +999,15 @@ export async function interpretTurn({
       used: true,
       reason: "explicit_rank_modification_policy"
     };
+  } else {
+    const explicitConditionDelta = explicitConditionModificationDelta(semanticMessage, interpreterState);
+    if (explicitConditionDelta) {
+      delta = explicitConditionDelta;
+      providerFallback = {
+        used: true,
+        reason: "explicit_condition_modification_policy"
+      };
+    }
   }
   delta = await linkTurnDeltaReferences(delta, options);
   const hasConversationContext = Boolean(

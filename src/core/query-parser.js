@@ -9,13 +9,26 @@ import { isItemCarrierRequest } from "../domain/tft/intent-patterns.js";
 import { requestedEquipmentCategoryScope, requestedEquipmentPolicyScope } from "../domain/tft/equipment-category-scope.js";
 import { normalizeTftSemanticInput } from "./semantic-input-normalizer.js";
 
-function parseStarLevels(input) {
-  const matches = [...normalizeText(input).matchAll(/([123一二三两])星/g)];
+export function parseStarLevels(input) {
+  const normalized = normalizeText(input);
+  const editMatch = normalized.match(/^(?:修改|change)(?:[123一二三两/]+(?:-?star|星))[:：=]([123一二三两/]+)(?:-?star|星)?$/i);
+  if (editMatch) {
+    const edited = uniqueValues(
+      [...editMatch[1].matchAll(/[123一二三两]/g)].map((m) => digitValue(m[0]))
+    ).filter((star) => star >= 1 && star <= 3);
+    if (edited.length) return edited;
+  }
+  const matches = [...normalized.matchAll(/([123一二三两])星/g)];
   return uniqueValues(matches.map((match) => digitValue(match[1]))).filter((star) => star >= 1 && star <= 3);
 }
 
-function parseItemCount(input) {
+export function parseItemCount(input) {
   const normalized = normalizeText(input);
+  const editMatch = normalized.match(/^(?:修改|change)(?:[0123一二三两]件完整出装|[0123]completeditems)[:：=]([0123一二三两])(?:件(?:完整)?(?:出装|装备|装)?)?$/i);
+  if (editMatch) {
+    const edited = digitValue(editMatch[1]);
+    if (edited != null && edited >= 0 && edited <= 3) return edited;
+  }
   if (/(剩下|另外|再补|补).{0,4}([12一二两])件/.test(normalized)) return undefined;
   if (/三件套/.test(normalized)) return 3;
   // “哪一件光明装备最好”中的“一件”表示从排行里选一个，不是要求
@@ -27,13 +40,17 @@ function parseItemCount(input) {
   return count >= 0 && count <= 3 ? count : undefined;
 }
 
-function parseMinSamples(input) {
+export function parseMinSamples(input) {
   const normalized = normalizeText(input);
-  if (/(?:移除|取消|关闭|不要|不设|不设置|去掉)(?:最低)?样本(?:下限|门槛|限制)|(?:无|没有)样本(?:下限|门槛|限制)|样本(?:不限|无下限)/.test(normalized)) {
+  if (/(?:移除|取消|关闭|不要|不设|不设置|去掉)(?:最低)?样本(?:下限|门槛|限制)?|(?:无|没有)样本(?:下限|门槛|限制)|样本(?:不限|无下限)|(?:no|remove|clear|disable)(?:min(?:imum)?)?samples?(?:limit|threshold|floor)?/.test(normalized)) {
     return 0;
   }
-  const match = normalized.match(/样本(?:>=|大于等于|不少于|至少)?(\d{1,6})/);
-  return match ? Number(match[1]) : undefined;
+  const assignmentMatch = normalized.match(
+    /(?:(?:最低)?样本(?:>=|≥|大于等于|不少于|至少|下限|门槛|限制|数|量)?(?:\d{1,6})?|samples?(?:>=|≥)?(?:\d{1,6})?)(?:[:：=]|改为|改成|设为|调整为|变成|to)(\d{1,6})(?!\d)/i
+  );
+  if (assignmentMatch) return Number(assignmentMatch[1]);
+  const directMatch = normalized.match(/(?:(?:最低)?样本|min(?:imum)?samples?|samples?)(?:>=|≥|大于等于|不少于|至少|下限|门槛|数|量)?(\d{1,6})(?!\d)/i);
+  return directMatch ? Number(directMatch[1]) : undefined;
 }
 
 function mentionsArtifactCategory(input) {
@@ -137,6 +154,12 @@ export function parseRankFilter(input) {
 
 export function parseDays(input) {
   const text = normalizeText(input);
+  const editMatch = text.match(/^(?:修改|change)(?:近(?:\d{1,2}|一|二|三|两|七|十四|三十)天|last\d{1,2}d)[:：=](?:近|最近|过去)?(\d{1,2}|一|二|三|两|七|十四|三十)(?:天|d)?$/i);
+  if (editMatch) {
+    const chinese = { 一: 1, 二: 2, 两: 2, 三: 3, 七: 7, 十四: 14, 三十: 30 };
+    const edited = Number(editMatch[1]) || chinese[editMatch[1]];
+    if (edited >= 1 && edited <= 30) return edited;
+  }
   const match = text.match(/(?:近|最近|过去)?(\d{1,2}|一|二|三|两|七|十四|三十)天/);
   if (match) {
     const chinese = { 一: 1, 二: 2, 两: 2, 三: 3, 七: 7, 十四: 14, 三十: 30 };

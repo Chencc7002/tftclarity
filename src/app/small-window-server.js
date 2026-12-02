@@ -1563,7 +1563,9 @@ async function loadOfficialItemDetails(runtime) {
 }
 
 function emblemItemDetails(runtime, seasonContext, entityDetails) {
-  return seasonContext.environment === "pbe" ? entityDetails?.items : loadOfficialItemDetails(runtime);
+  return seasonContext?.environment === "pbe"
+    ? (entityDetails?.items ?? new Map())
+    : loadOfficialItemDetails(runtime);
 }
 
 async function serializeItemDetailsQuery(input, catalog, runtime, options = {}) {
@@ -1596,7 +1598,7 @@ async function serializeItemDetailsQuery(input, catalog, runtime, options = {}) 
   }
   const apiName = itemApiNames[0];
   const catalogItem = catalog.itemByApiName.get(apiName);
-  const details = await loadOfficialItemDetails(runtime);
+  const details = await emblemItemDetails(runtime, options.seasonContext, options.entityDetails);
   const item = details.get(apiName);
   if (!item) {
     return {
@@ -6784,7 +6786,9 @@ async function handleRecommendRequestInternal(body, runtime, context = {}) {
     || (isItemDetailsQuestion(input) && await fastPathEligible("item_details")))
     ? await resolveQuickView(
       () => serializeItemDetailsQuery(input, catalog, runtime, {
-        resolvedItem: quickTaskEntities?.item ?? null
+        resolvedItem: quickTaskEntities?.item ?? null,
+        seasonContext,
+        entityDetails
       }),
       ["item-details"]
     )
@@ -7077,9 +7081,11 @@ async function handleRecommendRequestInternal(body, runtime, context = {}) {
     statsProvider: runtime.statsProvider,
     seasonContext,
     compEnrichmentService: runtime.compEnrichmentService,
-    officialItemDetails: runtime.officialItemDetails,
+    officialItemDetails: seasonContext.environment === "pbe"
+      ? (entityDetails?.items ?? null)
+      : runtime.officialItemDetails,
     loadOfficialItemDetails: shouldLoadCompItemDetails
-      ? () => loadOfficialItemDetails(runtime)
+      ? () => emblemItemDetails(runtime, seasonContext, entityDetails)
       : null,
     compsData,
     cacheStore: runtime.cacheStore,
@@ -7210,7 +7216,7 @@ async function handleRecommendRequestInternal(body, runtime, context = {}) {
     && requestRuntime.conclusionProvider;
   if ((result.comparison || needsConclusionMechanics) && !conclusionItemDetails) {
     try {
-      conclusionItemDetails = await loadOfficialItemDetails(runtime);
+      conclusionItemDetails = await emblemItemDetails(runtime, seasonContext, entityDetails);
     } catch (error) {
       const detailWarning = `官方装备详情加载失败：${error.message}`;
       result.query.warnings = [...new Set([...(result.query?.warnings ?? []), detailWarning])];
@@ -8003,10 +8009,40 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
   }
 
   if (typeof runtime.metaTFTClient?.getUnitBuilds === "function") {
+    const resolveCanonicalUnitBuildApiName = (rawUnit, catalog) => {
+      const candidate = String(rawUnit ?? "").trim();
+      if (!candidate || !catalog || catalog.unitByApiName?.has(candidate)) return candidate;
+      const currentUnits = (catalog.units ?? []).filter((unit) => unit?.apiName && unit.current !== false);
+      const targetAlias = normalizeAlias(candidate);
+      if (targetAlias) {
+        const aliasMatches = currentUnits.filter((unit) => (
+          [unit.zhName, unit.enName, unit.displayName, unit.shortName, ...(unit.aliases ?? [])]
+            .some((label) => label && normalizeAlias(label) === targetAlias)
+        ));
+        if (aliasMatches.length === 1) return aliasMatches[0].apiName;
+        if (aliasMatches.length > 1) return candidate;
+      }
+      if (/^(?:TFT\d*_|DA_(?:\d+_)?)[A-Za-z0-9_]+$/iu.test(candidate)) {
+        const stem = candidate
+          .replace(/^(?:TFT\d*_|DA_(?:\d+_)?)/iu, "")
+          .replace(/_?\d+$/u, "")
+          .toLowerCase();
+        if (stem) {
+          const stemMatches = currentUnits.filter((unit) => (
+            unit.apiName
+              .replace(/^(?:TFT\d*_|DA_(?:\d+_)?)/iu, "")
+              .replace(/_?\d+$/u, "")
+              .toLowerCase() === stem
+          ));
+          if (stemMatches.length === 1) return stemMatches[0].apiName;
+        }
+      }
+      return candidate;
+    };
     handlers.unit_builds = async (input, toolContext = {}) => {
       toolContext.signal?.throwIfAborted?.();
       const loaded = await resources();
-      const unitApiName = String(input.unit ?? "").trim();
+      const unitApiName = resolveCanonicalUnitBuildApiName(input.unit, loaded.catalog);
       const comparisonItems = [...new Set((input.comparisonItems ?? []).map(String))];
       const lockedItems = [...new Set((input.lockedItems ?? []).map(String))];
       const excludedItems = [...new Set((input.excludedItems ?? []).map(String))];
@@ -8105,10 +8141,12 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
         abortSignal: toolContext.signal
       });
       toolContext.signal?.throwIfAborted?.();
-      let itemDetails = runtime.officialItemDetails ?? null;
+      let itemDetails = seasonContext.environment === "pbe"
+        ? (loaded.entityDetails?.items ?? null)
+        : (runtime.officialItemDetails ?? null);
       if (intent === "unit_item_comparison" && !itemDetails) {
         try {
-          itemDetails = await loadOfficialItemDetails(runtime);
+          itemDetails = await emblemItemDetails(runtime, seasonContext, loaded.entityDetails);
         } catch {
           itemDetails = null;
         }
@@ -8329,8 +8367,12 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
     // false `not_found` after a successful entity resolution.
     loadOfficialEntityDetails: currentEntityDetails,
     officialItemEvidenceV1: runtime.reactOfficialItemEvidenceV1 === true,
-    loadOfficialItemDetails: (toolContext = {}) => {
+    loadOfficialItemDetails: async (toolContext = {}) => {
       toolContext.signal?.throwIfAborted?.();
+      if (seasonContext.environment === "pbe") {
+        const details = await currentEntityDetails(toolContext);
+        return details?.items ?? new Map();
+      }
       return loadOfficialItemDetails(runtime);
     },
     knowledgeSearch: runtime.semanticRetriever?.search
@@ -8379,6 +8421,12 @@ function immediateReactEntityCatalog(runtime, preferences = {}) {
   const key = runtimeCatalogKey(preferences);
   const cached = runtime.catalogCache?.get?.(key);
   if (cached?.catalog) return cached;
+  if (preferences.seasonContextId && runtime.catalogCache?.entries) {
+    const prefix = `${preferences.seasonContextId}:`;
+    for (const [entryKey, entry] of runtime.catalogCache.entries()) {
+      if (String(entryKey).startsWith(prefix) && entry?.catalog) return entry;
+    }
+  }
   if (preferences.lookupChannel === "pbe") {
     return { catalog: createCatalog({ units: [], traits: [], items: [] }), entityDetails: null };
   }
@@ -9450,12 +9498,32 @@ async function handleReactChatRequestInternal(body, runtime, context = {}) {
       const subject = await loadEquipmentQueryContinuation(normalizedRequest, runtime, bridgeScopeKey, runtime.reactNow?.());
       if (subject) {
         const season = runtime.seasonContextService.resolveForQuery(normalizedRequest.seasonContextId);
-        const { catalog } = immediateReactEntityCatalog(runtime, entityCatalogPreferences(runtime, season));
+        const catalogPrefs = {
+          ...entityCatalogPreferences(runtime, season),
+          displayLocale: normalizeDisplayLocale(normalizedRequest.locale)
+        };
+        let { catalog } = immediateReactEntityCatalog(runtime, catalogPrefs);
+        if (!catalog?.units?.length && subject.kind === "equipment_condition_edit") {
+          try {
+            ({ catalog } = await loadRuntimeCatalog(runtime, catalogPrefs));
+          } catch {
+            // Keep empty catalog fallback if PBE lookup cannot be loaded.
+          }
+        }
         const current = catalog?.unitByApiName?.get(subject.apiName);
-        const item = subject.filters.performanceItem && catalog?.itemByApiName?.get(subject.filters.performanceItem);
-        if (current && current.current !== false && (!subject.filters.performanceItem || (item && item.current !== false))) {
+        const carriedItems = [
+          subject.filters?.performanceItem,
+          ...(subject.filters?.lockedItems ?? []),
+          ...(subject.filters?.excludedItems ?? []),
+          ...(subject.filters?.comparisonItems ?? [])
+        ].filter(Boolean);
+        const validItems = carriedItems.every((apiName) => {
+          const record = catalog?.itemByApiName?.get(apiName);
+          return record && record.current !== false;
+        });
+        if (current && current.current !== false && validItems) {
           metricReviewObservation = { mode: runtime.sessionMetricReviewMode, matched: true, kind: subject.kind };
-          if (runtime.sessionMetricReviewMode === "enforce") {
+          if (runtime.sessionMetricReviewMode === "enforce" || subject.kind === "equipment_condition_edit") {
             bridgeContext ??= { relation: "continue", promotedEvidence: [], estimatedTokens: 0 };
             bridgeContext.view = { ...(bridgeContext.view ?? {}), equipmentQueryContinuation: subject };
           }

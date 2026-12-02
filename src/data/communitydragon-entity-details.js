@@ -221,6 +221,56 @@ function lookupUnitDetail(apiName, lookup, source, row = null, channel = null) {
   };
 }
 
+const STAT_ICON_LABELS = Object.freeze({
+  ad: "攻击力",
+  attackdamage: "攻击力",
+  ap: "法术强度",
+  abilitypower: "法术强度",
+  armor: "护甲",
+  mr: "魔抗",
+  magicresist: "魔抗",
+  as: "攻击速度",
+  attackspeed: "攻击速度",
+  hp: "生命值",
+  health: "生命值",
+  mana: "法力值",
+  crit: "暴击率",
+  critchance: "暴击率",
+  omnivamp: "全能吸血",
+  durability: "伤害减免",
+  dr: "伤害减免",
+  damageamp: "伤害增幅",
+  da: "伤害增幅"
+});
+
+function renderLookupStatLine(statLine, lookup) {
+  if (!statLine) return "";
+  const parts = [];
+  for (const match of String(statLine).matchAll(/<TFTCurveTable\b([^>]*)\/?\s*>/gi)) {
+    const attributes = match[1] ?? "";
+    const row = attributes.match(/\brow="([^"]+)"/i)?.[1];
+    const column = attributes.match(/\bcolumn="([^"]+)"/i)?.[1] ?? null;
+    const format = attributes.match(/\bformat="([^"]+)"/i)?.[1] ?? "";
+    const icon = attributes.match(/\bicon="([^"]+)"/i)?.[1] ?? "";
+    const raw = row ? curveValue(lookup, row, column) : null;
+    const number = finite(raw);
+    let formatted = raw;
+    if (number !== null && /percentminusone/i.test(format)) {
+      formatted = `${formatConstant((number - 1) * 100)}%`;
+    } else if (number !== null && /percent/i.test(format)) {
+      formatted = `${formatConstant(number * 100)}%`;
+    } else if (number !== null) {
+      formatted = formatConstant(number);
+    }
+    if (!formatted || formatted === "?") continue;
+    const iconKey = icon.replace(/^icon\./i, "").toLowerCase();
+    const label = STAT_ICON_LABELS[iconKey] ?? STAT_ICON_LABELS[String(row ?? "").replace(/[^a-z]/gi, "").toLowerCase()] ?? "";
+    const signed = /^[+-]/.test(String(formatted)) ? String(formatted) : `+${formatted}`;
+    parts.push(label ? `${signed}${label}` : signed);
+  }
+  return parts.join("、");
+}
+
 export function buildPbeLookupDetails(lookup, { tftSet, locale, assetResolver }) {
   const metadata = lookup?._metadata;
   if (metadata?.set !== tftSet || metadata?.patch !== "pbe"
@@ -251,9 +301,32 @@ export function buildPbeLookupDetails(lookup, { tftSet, locale, assetResolver })
   for (const row of itemRows.values()) {
     const ids = row.composition;
     const known = Array.isArray(ids) && (ids.length === 0 || (ids.length === 2 && ids.every(id => itemRows.has(id))));
-    items.set(row.apiName, { ...itemLabel(row), recipeStatus: known ? "known" : "unknown",
-      recipe: known ? ids.map(id => itemLabel(itemRows.get(id))) : [] });
+    const descText = renderLookupText(row.desc, row);
+    const statSummary = renderLookupStatLine(row.statLine, row);
+    const effect = statSummary && descText && !/^[+-]\d/.test(descText)
+      ? `${statSummary}。${descText}`
+      : (descText || statSummary || null);
+    items.set(row.apiName, {
+      ...itemLabel(row),
+      description: effect,
+      effect,
+      statSummary: statSummary || null,
+      unique: Boolean(row.unique),
+      craftable: Array.isArray(ids) && ids.length === 2,
+      numericFormulaComplete: Boolean(effect) && !effect.includes("?"),
+      unresolvedTokens: [],
+      recipeStatus: known ? "known" : "unknown",
+      recipe: known ? ids.map(id => itemLabel(itemRows.get(id))) : [],
+      source,
+      sourceUrl: source.url
+    });
   }
+  Object.defineProperty(items, "meta", {
+    value: Object.freeze({ ...source, sourceUrl: source.url }),
+    enumerable: false,
+    configurable: false,
+    writable: false
+  });
   return { units, traits, items, meta: source };
 }
 
