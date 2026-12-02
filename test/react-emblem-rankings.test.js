@@ -7,6 +7,7 @@ import { createSmallWindowRuntime, createDefaultReactToolHandlerBundle, handleRe
 import { queryEmblemRankings } from "../src/core/emblem-rankings.js";
 import { validateFinishAction } from "../src/react/termination-policy.js";
 import { buildPbeLookupDetails } from "../src/data/communitydragon-entity-details.js";
+import { createLegacySeasonFixture } from "./fixtures/season-context.js";
 
 const A = "DA_18_EmblemBrawler", B = "DA_18_EmblemFae", U = "DA_18_Ahri";
 const catalog = createCatalog({ units: [{ apiName: U, zhName: "阿狸", enName: "Ahri", aliases: ["阿狸"] }],
@@ -22,7 +23,7 @@ const details = buildOfficialTftItemDetailsCatalog([
 const response = { data: [{ items: A, placement_count: [100,200,300,400,300,200,100,100] },
   { items: B, placement_count: [200,200,200,200,100,100,100,100] }] };
 function runtime(options = {}) {
-  return createSmallWindowRuntime({ catalog, cacheStore: new MemoryCacheStore(), fetchItems: false,
+  return createSmallWindowRuntime({ seasonContextService: createLegacySeasonFixture(), catalog, cacheStore: new MemoryCacheStore(), fetchItems: false,
     officialItemDetails: details, fetchOfficialItemDetails: async () => details,
     metaTFTClient: { getItems: async () => response,
       getItemCarrierBuilds: async () => ({ data: [{ unit_builds: `${U}&${A}`, placement_count: [0,0,0,0,200,100,0,0] }] }) },

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSmallWindowRuntime, handleReactChatRequest } from "../src/app/small-window-server.js";
+import { createLegacySeasonFixture } from "./fixtures/season-context.js";
 import { MemoryCacheStore } from "../src/index.js";
 import { parseSemanticTask } from "../src/understanding/semantic-task-parser.js";
 import { UNIT_PLAY_GUIDANCE_SKILL } from "../src/skills/index.js";
@@ -21,6 +22,7 @@ async function run({ shadow = true, observer, input = "沃里克怎么玩？", d
   const originalAdd = cacheStore.addQueryEvent.bind(cacheStore);
   cacheStore.addQueryEvent = async (event) => { persisted.push(structuredClone(event)); return originalAdd(event); };
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore,
     agentSkillsShadowV1: shadow,
     ...(definitions ? { skillDefinitions: definitions } : {}),

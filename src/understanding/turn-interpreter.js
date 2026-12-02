@@ -279,9 +279,7 @@ function explicitConditionModificationDelta(currentMessage, state) {
     operations.push({ operation: "set", field: "days", value: days });
   }
   const starLevels = parseStarLevels(input);
-  if (starLevels.length === 1) {
-    operations.push({ operation: "set", field: "starLevel", value: starLevels[0] });
-  } else if (starLevels.length > 1) {
+  if (starLevels.length > 0) {
     operations.push({ operation: "set", field: "starLevel", value: starLevels });
   }
   const itemCount = parseItemCount(input);

@@ -271,13 +271,14 @@ function renderLookupStatLine(statLine, lookup) {
   return parts.join("、");
 }
 
-export function buildPbeLookupDetails(lookup, { tftSet, locale, assetResolver }) {
+export function buildPbeLookupDetails(lookup, { tftSet, locale, channel = "pbe", assetResolver }) {
   const metadata = lookup?._metadata;
-  if (metadata?.set !== tftSet || metadata?.patch !== "pbe"
+  const requirePbePatch = channel === "pbe";
+  if (metadata?.set !== tftSet || (requirePbePatch && metadata?.patch !== "pbe")
       || !lookup.units?.some(unit => unit.shopUnit) || !lookup.traits?.length || !lookup.items?.length) {
-    throw Object.assign(new Error("当前测试服赛季目录暂不可用"), { statusCode: 503, code: "pbe_catalog_unavailable" });
+    throw Object.assign(new Error("当前赛季目录暂不可用"), { statusCode: 503, code: "pbe_catalog_unavailable" });
   }
-  const url = `https://data.metatft.com/lookups/${tftSet}_pbe_${locale}.json`;
+  const url = `https://data.metatft.com/lookups/${tftSet}_${channel}_${locale}.json`;
   const source = { season: tftSet, version: metadata.release, updatedAt: metadata.generated, url, sources: [url] };
   const units = new Map(lookup.units.filter(unit => unit.shopUnit && unit.apiName)
     .map(unit => [unit.apiName, lookupUnitDetail(unit.apiName, unit, source)]));

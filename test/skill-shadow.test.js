@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { createSmallWindowRuntime, handleReactChatRequest } from "../src/app/small-window-server.js";
+import { createLegacySeasonFixture } from "./fixtures/season-context.js";
 import { MemoryCacheStore } from "../src/index.js";
 import { parseSemanticTask } from "../src/understanding/semantic-task-parser.js";
 
@@ -24,6 +25,7 @@ async function run({ shadow }) {
   let providerProjection = null;
   let shadowEvent = null;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     agentSkillsShadowV1: shadow,
     parseSemanticTask: async (input, options) => {
@@ -91,6 +93,7 @@ test("Skill shadow matcher/parser failures fail open without changing production
   let providerQuestion = null;
   let event = null;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     agentSkillsShadowV1: true,
     parseSemanticTask: async () => { throw new TypeError("parse failed"); },
@@ -112,6 +115,7 @@ test("Skill and TaskFrame shadows reuse one deterministic parse promise", async 
   let taskFrameEvents = 0;
   let skillEvents = 0;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     reactTaskFrameShadowV1: true,
     agentSkillsShadowV1: true,
@@ -139,6 +143,7 @@ test("narrow parameterized queries emit no-Skill telemetry and keep their origin
   let event = null;
   let question = null;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     agentSkillsShadowV1: true,
     onAgentSkillShadow: (value) => { event = value; },
@@ -158,6 +163,7 @@ test("invalid static Skill definitions are fail-visible while production remains
   let event = null;
   let parserCalls = 0;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     agentSkillsShadowV1: true,
     skillDefinitions: [{ schemaVersion: "agent-skill.invalid" }],

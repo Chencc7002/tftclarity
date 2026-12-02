@@ -4,6 +4,7 @@ import { createCatalog, MemoryCacheStore, buildOfficialTftItemDetailsCatalog } f
 import { rankEmblems, queryEmblemCarriers, queryEmblemRankings } from "../src/core/emblem-rankings.js";
 import { filteredEmblems } from "../src/app/small-window-ui/emblem-rankings.js";
 import { createSmallWindowRuntime, handleRecommendRequest } from "../src/app/small-window-server.js";
+import { createLegacySeasonFixture } from "./fixtures/season-context.js";
 
 const A = "DA_18_EmblemBrawler", B = "DA_18_EmblemFae", C = "DA_18_EmblemCoven";
 const UNIT = "DA_18_Ahri";
@@ -148,6 +149,7 @@ test("S19 emblem rankings expose Smeech exclusion option, pass MetaTFT exclusion
   let receivedItemParams = null;
   let receivedCarrierPlan = null;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     catalog: s19Catalog,
     cacheStore: new MemoryCacheStore(),
     fetchItems: false,
@@ -166,7 +168,7 @@ test("S19 emblem rankings expose Smeech exclusion option, pass MetaTFT exclusion
   // Default S19 query excludes Smeech by default and exposes emblemUnitFilter
   const defaultRes = await handleRecommendRequest({
     input: "查询可合成转职强度排行",
-    seasonContextId: "set19-pbe",
+    seasonContextId: "set19-live",
     preferences: { conclusionMode: "off" },
     quickTask: { schemaVersion: "quick-task.v1", requestId: "s19-default", id: "emblem-rankings", operation: "emblem_rankings", arguments: {} }
   }, runtime);
@@ -182,7 +184,7 @@ test("S19 emblem rankings expose Smeech exclusion option, pass MetaTFT exclusion
   // Explicit empty excludeUnits opts back into including Smeech
   const includedRes = await handleRecommendRequest({
     input: "查询可合成转职强度排行",
-    seasonContextId: "set19-pbe",
+    seasonContextId: "set19-live",
     preferences: { conclusionMode: "off" },
     quickTask: { schemaVersion: "quick-task.v1", requestId: "s19-incl", id: "emblem-rankings", operation: "emblem_rankings", arguments: { excludeUnits: [] } }
   }, runtime);
@@ -194,7 +196,7 @@ test("S19 emblem rankings expose Smeech exclusion option, pass MetaTFT exclusion
   // Carrier lookup on PBE defaults to excluding Smeech when excludeUnits is omitted
   const carrierRes = await handleRecommendRequest({
     input: "常见携带英雄",
-    seasonContextId: "set19-pbe",
+    seasonContextId: "set19-live",
     preferences: { conclusionMode: "off" },
     quickTask: { schemaVersion: "quick-task.v1", requestId: "s19-carriers-default", id: "emblem-carriers", operation: "emblem_carriers", arguments: { item: A } }
   }, runtime);
@@ -205,7 +207,7 @@ test("S19 emblem rankings expose Smeech exclusion option, pass MetaTFT exclusion
   // Invalid excluded unit is rejected before retrieval
   const invalidRes = await handleRecommendRequest({
     input: "查询可合成转职强度排行",
-    seasonContextId: "set19-pbe",
+    seasonContextId: "set19-live",
     preferences: { conclusionMode: "off" },
     quickTask: { schemaVersion: "quick-task.v1", requestId: "s19-invalid-excl", id: "emblem-rankings", operation: "emblem_rankings", arguments: { excludeUnits: ["UNKNOWN_UNIT"] } }
   }, runtime);

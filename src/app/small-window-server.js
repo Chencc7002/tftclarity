@@ -1563,10 +1563,39 @@ async function loadOfficialItemDetails(runtime) {
   return runtime.officialItemDetailsPromise;
 }
 
+function usesMetaTftLookupDetails(target) {
+  if (!target || typeof target !== "object") return false;
+  if (target.environment === "pbe") return true;
+  if (String(target.queue ?? target.source?.queue ?? "").toUpperCase() === "PBE") return true;
+  if (String(target.lookupChannel ?? target.source?.lookupChannel ?? "").toLowerCase() === "pbe") return true;
+  const tftSet = String(target.tftSet ?? target.source?.tftSet ?? "");
+  if (tftSet === "TFTSet19") return true;
+  if (Number(target.season) >= 19) return true;
+  return /^set19-/iu.test(String(target.id ?? target.seasonContextId ?? ""));
+}
+
+function hasInjectedOfficialItemDetails(runtime) {
+  return Boolean(
+    runtime?.officialItemDetails
+    || (typeof runtime?.fetchOfficialItemDetails === "function"
+      && runtime.fetchOfficialItemDetails !== fetchOfficialTftItemDetails)
+  );
+}
+
+async function loadInjectedOfficialItemDetails(runtime) {
+  const loaded = await loadOfficialItemDetails(runtime);
+  if (loaded instanceof Map) return loaded;
+  if (loaded?.items instanceof Map) return loaded.items;
+  return new Map();
+}
+
 function emblemItemDetails(runtime, seasonContext, entityDetails) {
-  return seasonContext?.environment === "pbe"
-    ? (entityDetails?.items ?? new Map())
-    : loadOfficialItemDetails(runtime);
+  if (usesMetaTftLookupDetails(seasonContext)) {
+    if (entityDetails?.items) return entityDetails.items;
+    if (hasInjectedOfficialItemDetails(runtime)) return loadInjectedOfficialItemDetails(runtime);
+    return new Map();
+  }
+  return loadOfficialItemDetails(runtime);
 }
 
 const GAME_MECHANICS_TABLES_TTL_MS = 30 * 60 * 1000;
@@ -5296,8 +5325,9 @@ export async function loadRuntimeCatalog(runtime, preferences = {}) {
   const generation = runtimeCatalogGeneration(runtime, key);
 
   const loadPromise = (async () => {
+    const usesLookupCatalog = usesMetaTftLookupDetails(preferences);
     const entry = {
-      catalog: preferences.lookupChannel === "pbe" ? createCatalog({ units: [], traits: [], items: [] }) : createCatalog(),
+      catalog: usesLookupCatalog ? createCatalog({ units: [], traits: [], items: [] }) : createCatalog(),
       warning: null,
       compsData: null,
       entityDetails: null,
@@ -5336,7 +5366,11 @@ export async function loadRuntimeCatalog(runtime, preferences = {}) {
         patch: preferences.patch ?? "current"
       };
       const includeSeedCatalog = !preferences.tftSet;
-      const isPbeCatalog = String(preferences.queue ?? "").toUpperCase() === "PBE";
+      const isPbeQueue = String(preferences.queue ?? "").toUpperCase() === "PBE";
+      const hasSetLookupClient = Boolean(preferences.tftSet && typeof runtime.compsClient.getSetLookup === "function");
+      const strictLookupCatalog = usesLookupCatalog && hasSetLookupClient;
+      const lookupChannel = preferences.lookupChannel ?? (isPbeQueue ? "pbe" : "latest");
+      const lookupLocale = preferences.lookupLocale ?? "zh_cn";
       const catalogRequestTimeoutMs = Number.isFinite(Number(preferences.requestTimeoutMs))
         ? Math.max(
           runtime.requestTimeouts.catalogTimeoutMs,
@@ -5346,18 +5380,18 @@ export async function loadRuntimeCatalog(runtime, preferences = {}) {
       const catalogRequestOptions = catalogRequestTimeoutMs
         ? { timeoutMs: catalogRequestTimeoutMs }
         : {};
-      const setLookupRemoteRequest = preferences.tftSet && typeof runtime.compsClient.getSetLookup === "function"
+      const setLookupRemoteRequest = hasSetLookupClient
         ? runtime.compsClient.getSetLookup(preferences.tftSet, {
-            channel: preferences.lookupChannel ?? "latest",
-            locale: preferences.lookupLocale ?? "zh_cn",
+            channel: lookupChannel,
+            locale: lookupLocale,
             timeoutMs: catalogRequestTimeoutMs
           })
         : Promise.resolve(null);
-      const localLookupPath = `.cache/metatft-${preferences.tftSet}-${preferences.lookupChannel ?? "latest"}-${preferences.lookupLocale ?? "zh_cn"}.json`;
-      const setLookupRequest = isPbeCatalog
+      const localLookupPath = `.cache/metatft-${preferences.tftSet}-${lookupChannel}-${lookupLocale}.json`;
+      const setLookupRequest = strictLookupCatalog
         ? setLookupRemoteRequest.catch(async () => JSON.parse(await readFile(localLookupPath, "utf8")))
         : setLookupRemoteRequest;
-      const communityDragonDetailsRequest = preferences.tftSet && !isPbeCatalog
+      const communityDragonDetailsRequest = preferences.tftSet && !usesLookupCatalog
         && runtime.communityDragonEntityDetailsEnabled
         ? runtime.fetchCommunityDragonEntityDetails({
             fetchImpl: runtime.officialEntityDetailsFetch,
@@ -5373,8 +5407,8 @@ export async function loadRuntimeCatalog(runtime, preferences = {}) {
         runtime.catalogMetaTFTClient.getUnitsUnique(explorerParams, catalogRequestOptions),
         runtime.catalogMetaTFTClient.getTraits(explorerParams, catalogRequestOptions),
         runtime.compsClient.getLatestClusterInfo(compsParams, catalogRequestOptions),
-        isPbeCatalog ? Promise.resolve([]) : runtime.compsClient.getCompOptions(compsParams),
-        !isPbeCatalog && typeof runtime.compsClient.getCompBuilds === "function"
+        isPbeQueue ? Promise.resolve([]) : runtime.compsClient.getCompOptions(compsParams),
+        !isPbeQueue && typeof runtime.compsClient.getCompBuilds === "function"
           ? runtime.compsClient.getCompBuilds(compsParams)
           : Promise.resolve([]),
         setLookupRequest,
@@ -5382,9 +5416,12 @@ export async function loadRuntimeCatalog(runtime, preferences = {}) {
       ];
       const [items, unitsUnique, traits, latestClusterInfo, compOptions, compBuilds, setLookup, communityDragonDetails] = await Promise.allSettled(requests);
       const setLookupPayload = setLookup.status === "fulfilled" ? setLookup.value : null;
-      if (isPbeCatalog) {
+      if (strictLookupCatalog) {
         entry.entityDetails = buildPbeLookupDetails(setLookupPayload, {
-          tftSet: preferences.tftSet, locale: preferences.lookupLocale ?? "zh_cn", assetResolver: ASSET_RESOLVER
+          tftSet: preferences.tftSet,
+          locale: lookupLocale,
+          channel: lookupChannel,
+          assetResolver: ASSET_RESOLVER
         });
         entry.expiresAt = Date.now() + 15 * 60 * 1000;
       } else if (communityDragonDetails.status === "fulfilled") {
@@ -5422,7 +5459,7 @@ export async function loadRuntimeCatalog(runtime, preferences = {}) {
           includeSeeds: includeSeedCatalog
         });
         if (generatedItems.length > 0) {
-          const resolvedItems = isPbeCatalog ? setLookupItems : mergeCatalogItems(generatedItems, setLookupItems, { patch });
+          const resolvedItems = strictLookupCatalog ? setLookupItems : mergeCatalogItems(generatedItems, setLookupItems, { patch });
           catalogOverrides.items = resolvedItems;
           entry.itemCatalogMemory = {
             source: setLookupItems.length > 0 ? "remote+set_lookup" : "remote",
@@ -5444,7 +5481,7 @@ export async function loadRuntimeCatalog(runtime, preferences = {}) {
 
       if (!catalogOverrides.items) {
         const cachedItems = persistedItemCatalog?.value?.items;
-        if (!isPbeCatalog && Array.isArray(cachedItems) && cachedItems.length > 0) {
+        if (!strictLookupCatalog && Array.isArray(cachedItems) && cachedItems.length > 0) {
           catalogOverrides.items = mergeCatalogItems(cachedItems, setLookupItems, { patch });
           entry.itemCatalogMemory = {
             source: setLookupItems.length > 0 ? "persistent+set_lookup" : "persistent",
@@ -5587,7 +5624,7 @@ export async function loadRuntimeCatalog(runtime, preferences = {}) {
         }
       }
 
-      if (isPbeCatalog) {
+      if (strictLookupCatalog) {
         const units = buildUnitCatalogFromExplorerRows({
           data: [...entry.entityDetails.units.keys()].map(units_unique => ({ units_unique }))
         }, { patch, unitLookupByApiName, includeSeeds: false });
@@ -6688,8 +6725,8 @@ async function handleRecommendRequestInternal(body, runtime, context = {}) {
     });
     reportProgress("retrieval.started", { source: "current_season_entity_details" });
     try {
-      const isPbeMechanismSeason = String(preferences.queue ?? "").toUpperCase() === "PBE";
-      const mechanismEntityDetails = entityDetails ?? (isPbeMechanismSeason
+      const isLookupMechanismSeason = usesMetaTftLookupDetails(preferences);
+      const mechanismEntityDetails = entityDetails ?? (isLookupMechanismSeason
         ? null
         : await loadOfficialEntityDetails(requestRuntime));
       const payload = await answerMechanismClassificationQuery({
@@ -7120,8 +7157,8 @@ async function handleRecommendRequestInternal(body, runtime, context = {}) {
     statsProvider: runtime.statsProvider,
     seasonContext,
     compEnrichmentService: runtime.compEnrichmentService,
-    officialItemDetails: seasonContext.environment === "pbe"
-      ? (entityDetails?.items ?? null)
+    officialItemDetails: usesMetaTftLookupDetails(seasonContext)
+      ? (entityDetails?.items ?? (hasInjectedOfficialItemDetails(runtime) ? runtime.officialItemDetails : null))
       : runtime.officialItemDetails,
     loadOfficialItemDetails: shouldLoadCompItemDetails
       ? () => emblemItemDetails(runtime, seasonContext, entityDetails)
@@ -8180,8 +8217,8 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
         abortSignal: toolContext.signal
       });
       toolContext.signal?.throwIfAborted?.();
-      let itemDetails = seasonContext.environment === "pbe"
-        ? (loaded.entityDetails?.items ?? null)
+      let itemDetails = usesMetaTftLookupDetails(seasonContext)
+        ? (loaded.entityDetails?.items ?? (hasInjectedOfficialItemDetails(runtime) ? runtime.officialItemDetails : null))
         : (runtime.officialItemDetails ?? null);
       if (intent === "unit_item_comparison" && !itemDetails) {
         try {
@@ -8297,7 +8334,9 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
       toolContext.signal?.throwIfAborted?.();
       const serialized = serializeRecommendation(result, loaded.catalog, {
         entityDetails: loaded.entityDetails,
-        itemDetails: runtime.officialItemDetails ?? null
+        itemDetails: usesMetaTftLookupDetails(seasonContext)
+          ? (loaded.entityDetails?.items ?? (hasInjectedOfficialItemDetails(runtime) ? runtime.officialItemDetails : null))
+          : (runtime.officialItemDetails ?? null)
       });
       return {
         ...serialized,
@@ -8408,9 +8447,11 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
     officialItemEvidenceV1: runtime.reactOfficialItemEvidenceV1 === true,
     loadOfficialItemDetails: async (toolContext = {}) => {
       toolContext.signal?.throwIfAborted?.();
-      if (seasonContext.environment === "pbe") {
+      if (usesMetaTftLookupDetails(seasonContext)) {
         const details = await currentEntityDetails(toolContext);
-        return details?.items ?? new Map();
+        if (details?.items) return details.items;
+        if (hasInjectedOfficialItemDetails(runtime)) return loadInjectedOfficialItemDetails(runtime);
+        return new Map();
       }
       return loadOfficialItemDetails(runtime);
     },
@@ -8478,7 +8519,7 @@ function immediateReactEntityCatalog(runtime, preferences = {}) {
       if (String(entryKey).startsWith(prefix) && entry?.catalog) return entry;
     }
   }
-  if (preferences.lookupChannel === "pbe") {
+  if (usesMetaTftLookupDetails(preferences)) {
     return { catalog: createCatalog({ units: [], traits: [], items: [] }), entityDetails: null };
   }
   const base = createCatalog({ patch: preferences.patch ?? "current" });
@@ -10033,7 +10074,7 @@ function catalogForCompDetail(runtime, seasonContext) {
   const key = runtimeCatalogKey(entityCatalogPreferences(runtime, seasonContext));
   const cachedCatalog = runtime.catalogCache?.get(key)?.catalog;
   if (cachedCatalog) return cachedCatalog;
-  return seasonContext?.environment === "pbe"
+  return usesMetaTftLookupDetails(seasonContext)
     ? createCatalog({ units: [], traits: [], items: [] })
     : createCatalog();
 }
@@ -10849,9 +10890,9 @@ export async function handleUserFeedbackRequest(body, runtime, context = {}) {
   try {
     seasonContextId = runtime.seasonContextService?.resolveForQuery?.(body?.seasonContextId)?.id
       ?? runtime.seasonContextService?.defaultContext?.()?.id
-      ?? "set18-live";
+      ?? DEFAULT_SEASON_CONTEXT_ID;
   } catch {
-    seasonContextId = runtime.seasonContextService?.defaultContext?.()?.id ?? "set18-live";
+    seasonContextId = runtime.seasonContextService?.defaultContext?.()?.id ?? DEFAULT_SEASON_CONTEXT_ID;
   }
 
   const rawQueryId = String(body?.queryId ?? body?.linkedQueryId ?? "").trim();

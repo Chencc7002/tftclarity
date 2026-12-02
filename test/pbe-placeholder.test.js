@@ -35,11 +35,12 @@ test("PBE provider placeholder reports health without attempting or falling back
   }
 });
 
-test("public season registry removes PBE and reports Set 18 live as ready", () => {
+test("public season registry removes PBE and reports Set 19 live as ready", () => {
   const contexts = createSeasonContextService().listPublic();
-  const live = contexts.find((context) => context.id === "set18-live");
+  const live = contexts.find((context) => context.id === "set19-live");
 
   assert.equal(contexts.some((context) => context.id === "set18-pbe"), false);
+  assert.equal(contexts.some((context) => context.id === "set19-pbe"), false);
   assert.equal(live.selectable, true);
   assert.equal(live.availability.available, true);
   assert.equal(live.availability.health.status, "ready");

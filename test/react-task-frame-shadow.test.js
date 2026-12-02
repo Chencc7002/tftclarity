@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  createSmallWindowRuntime,
+  createSmallWindowRuntime as createBaseSmallWindowRuntime,
   handleReactChatRequest
 } from "../src/app/small-window-server.js";
+import { createLegacySeasonFixture } from "./fixtures/season-context.js";
+
+const createSmallWindowRuntime = (options = {}) => createBaseSmallWindowRuntime({
+  seasonContextService: createLegacySeasonFixture(),
+  ...options
+});
 import { MemoryCacheStore } from "../src/index.js";
 import { parseSemanticTask } from "../src/understanding/semantic-task-parser.js";
 
@@ -24,6 +30,7 @@ test("ReAct TaskFrame shadow is disabled by default", async () => {
   let parserCalls = 0;
   let telemetryCalls = 0;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     parseSemanticTask: async () => {
       parserCalls += 1;
@@ -81,6 +88,7 @@ test("control off preserves the complete legacy broad-play path", async () => {
   let parserCalls = 0;
   let providerRequest = null;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     parseSemanticTask: async () => {
       parserCalls += 1;
@@ -120,6 +128,7 @@ test("control on sends the original broad-play request and bounded advisory to n
   let providerRequest = null;
   const answer = "装备：按真实数据选核心装。阵容：放进适合持续作战的体系。站位：按对手威胁调整。运营：满足前置条件时再作为核心。";
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     reactTaskFrameControlV1: true,
     reactDecisionProvider: async (request) => {
@@ -206,6 +215,7 @@ test("ReAct shadow parses the original broad-play input without changing product
   let turnDeltaCalls = 0;
   let semanticProviderCalls = 0;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     reactTaskFrameShadowV1: "true",
     parseSemanticTask: async (input, options) => {
@@ -256,6 +266,7 @@ test("ReAct shadow parser failures fail open and keep the legacy request path", 
   let shadowEvent = null;
   let decisionState = null;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     reactTaskFrameShadowV1: true,
     parseSemanticTask: async () => {
@@ -322,6 +333,7 @@ test("shadow and control share one deterministic parse and never call semantic p
   let turnDeltaCalls = 0;
   let semanticProviderCalls = 0;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     reactTaskFrameShadowV1: true,
     reactTaskFrameControlV1: true,

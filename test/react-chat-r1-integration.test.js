@@ -189,6 +189,7 @@ test("default react unit_builds handler preserves deterministic equipment intent
     ]
   });
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     catalog,
     officialItemDetails: new Map(),
     recommendForInputImpl: async (_input, options) => {
@@ -531,6 +532,7 @@ test("Set 18 live unit details reuse the season-scoped catalog", async () => {
     traits: new Map()
   };
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     officialEntityDetails: rawOfficialDetails
   });

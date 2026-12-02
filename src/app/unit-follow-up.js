@@ -355,7 +355,7 @@ export async function loadEquipmentQueryContinuation(request, runtime, scope, no
 }
 
 export async function loadAkaliVariant(request, runtime, scope, pending, now) {
-  if (request.seasonContextId !== "set19-pbe" || runtime.akaliVariantMode === "off") return null;
+  if (!/^set19-/iu.test(String(request.seasonContextId ?? "")) || runtime.akaliVariantMode === "off") return null;
   const selection = akaliSelection(request.input, pending);
   if (selection?.apiName || (selection && pending)) return selection;
   const text = currentSelectionText(request.input);

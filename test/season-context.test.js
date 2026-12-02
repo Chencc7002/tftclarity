@@ -30,92 +30,115 @@ async function nodeSQLite() {
 test("SeasonContext registry exposes only safe public records", () => {
   const service = createSeasonContextService();
   const records = service.listPublic();
-  const set17 = records.find((record) => record.id === "set17-live");
+  const set19 = records.find((record) => record.id === "set19-live");
   const set18 = records.find((record) => record.id === "set18-live");
+  const set17 = records.find((record) => record.id === "set17-live");
 
-  assert.equal(service.defaultContextId, "set18-live");
-  assert.equal(set18.selectable, true);
+  assert.equal(service.defaultContextId, "set19-live");
+  assert.equal(set19.selectable, true);
+  assert.equal(set19.themeId, "set19");
+  assert.equal(set19.status, "live");
+  assert.equal(set19.availability.available, true);
+  assert.equal(set18.selectable, false);
+  assert.equal(set18.status, "unavailable");
   assert.equal(set18.themeId, "set18");
-  assert.equal(set18.status, "live");
-  assert.equal(set18.availability.available, true);
   assert.equal(set17.selectable, false);
   assert.equal(set17.status, "unavailable");
   assert.equal(set17.themeId, "set17");
-  assert.equal(set18.theme.documentTitle, "TFTClarity｜云顶之弈 AI数据检索");
+  assert.equal(set19.theme.documentTitle, "TFTClarity｜云顶之弈 AI数据检索");
+  assert.equal(set19.theme.wallpaper.seasonId, "set-19");
   assert.equal(set18.theme.wallpaper.seasonId, "set-18");
   assert.equal(set18.theme.patchNoteVersion, "18.7");
   assert.equal(set17.theme.patchNoteVersion, "17.9");
   assert.equal(records.some((record) => record.id === "set18-pbe"), false);
-  assert.equal("source" in set18, false);
-  assert.equal("catalogNamespace" in set18, false);
+  assert.equal(records.some((record) => record.id === "set19-pbe"), false);
+  assert.equal("source" in set19, false);
+  assert.equal("catalogNamespace" in set19, false);
   assert.doesNotMatch(JSON.stringify(records), /api-hc\.metatft\.com|pbe-comps/);
 });
 
-test("Set 19 PBE binds queries to the test realm and excludes old Explorer rows", async () => {
+test("Set 19 live binds queries to queue 1100 with latest lookup and excludes old S18 Explorer rows", async () => {
   const service = createSeasonContextService();
-  const context = service.resolveForQuery("set19-pbe");
+  const context = service.resolveForQuery("set19-live");
   assert.equal(service.resolveForSelection(context.id).selectable, true);
-  assert.equal(context.source.lookupChannel, "pbe");
+  assert.equal(context.source.lookupChannel, "latest");
   assert.equal(context.source.tftSet, "TFTSet19");
-  assert.equal(context.source.queue, "PBE");
-  assert.equal(context.isDefault, false);
+  assert.equal(context.source.queue, "1100");
+  assert.equal(context.isDefault, true);
   const lookup = {
-    _metadata: { set: "TFTSet19", patch: "pbe" },
+    _metadata: { set: "TFTSet19", patch: "pbe", version: "rls-19.1.0" },
     units: [
       { apiName: "DA_Annie19", name: "安妮", shopUnit: true, cost: 2 },
       { apiName: "DA_AkaliKDA19", name: "阿卡丽", shopUnit: true, cost: 5 },
       { apiName: "DA_Akali_TrueDamage19", name: "阿卡丽", shopUnit: true, cost: 5 }
     ],
     traits: [{ apiName: "DA_Arcanist19", name: "法师", effects: [{ minUnits: 2 }] }],
-    items: [{ apiName: "DA_InfinityEdge", name: "无尽之刃" }]
+    items: [{ apiName: "DA_InfinityEdge", name: "无尽之刃", desc: "暴击伤害提升。", effects: { AD: 35 } }]
   };
+  let compOptionsCalled = 0;
   const runtime = createSmallWindowRuntime({
     cacheStore: new MemoryCacheStore(), fetchItems: true,
     catalogMetaTFTClient: {
-      async getItems() { return { data: [{ items: "DA_Obsolete18" }] }; },
+      async getItems() { return { data: [{ items: "DA_18_EmblemBlackthorn" }, { items: "DA_InfinityEdge" }] }; },
       async getUnitsUnique(params) {
-        assert.equal(params.queue, "PBE");
+        assert.equal(params.queue, "1100");
         return { data: [{ units_unique: "DA_18_Ahri-1" }, { units_unique: "DA_Annie19-1" }] };
       },
       async getTraits() { return { data: [{ traits: "DA_Riftbeast18_3" }, { traits: "DA_Arcanist19_1" }] }; }
     },
     compsClient: {
       async getLatestClusterInfo() { return {}; },
+      async getCompOptions() {
+        compOptionsCalled += 1;
+        return {};
+      },
+      async getCompBuilds() { return {}; },
       async getSetLookup(set, { channel }) {
         assert.equal(set, "TFTSet19");
-        assert.equal(channel, "pbe");
+        assert.equal(channel, "latest");
         return lookup;
       }
     }
   });
   const preferences = { ...context.source, seasonContextId: context.id };
   const { catalog, entityDetails } = await loadRuntimeCatalog(runtime, preferences);
+  assert.equal(compOptionsCalled, 1);
   assert.equal(catalog.unitByApiName.has("DA_18_Ahri"), false);
   const variants = await handleEntityCatalogRequest(runtime, {
     seasonContextId: context.id, entityType: "unit", query: "阿卡丽"
   });
   assert.equal(variants.pagination.total, 2);
   assert.equal(entityDetails.units.get("DA_Annie19").name, "安妮");
+  assert.equal(entityDetails.items.get("DA_InfinityEdge").name, "无尽之刃");
   assert.equal(entityDetails.meta.season, "TFTSet19");
   assert.equal(catalog.traits.some(trait => trait.apiName === "DA_Riftbeast18"), false);
-  assert.equal(catalog.itemByApiName.has("DA_Obsolete18"), false);
+  assert.equal(catalog.itemByApiName.has("DA_18_EmblemBlackthorn"), false);
+  assert.equal(catalog.itemByApiName.has("DA_InfinityEdge"), true);
   lookup._metadata.set = "TFTSet18";
   runtime.catalogCache.clear();
   await assert.rejects(loadRuntimeCatalog(runtime, preferences), { code: "pbe_catalog_unavailable" });
 });
 
-test("Set 18 live can be selected and queried through its isolated provider context", () => {
+test("Set 19 live can be selected and queried while disabled S18 and hidden PBE are rejected", () => {
   const service = createSeasonContextService();
-  const selected = service.resolveForSelection("set18-live");
-  const queryable = service.resolveForQuery("set18-live");
+  const selected = service.resolveForSelection("set19-live");
+  const queryable = service.resolveForQuery("set19-live");
 
-  assert.equal(selected.id, "set18-live");
-  assert.equal(queryable.id, "set18-live");
+  assert.equal(selected.id, "set19-live");
+  assert.equal(queryable.id, "set19-live");
   assert.equal(queryable.source.queue, "1100");
-  assert.equal(queryable.source.tftSet, "TFTSet18");
+  assert.equal(queryable.source.tftSet, "TFTSet19");
   assert.equal(queryable.source.lookupChannel, "latest");
-  assert.equal(queryable.currentPatch, "18.1");
+  assert.equal(queryable.currentPatch, "19.1");
   assert.equal(queryable.availability.available, true);
+  assert.throws(
+    () => service.resolveForSelection("set18-live"),
+    (error) => error.code === "season_context_not_selectable" && error.statusCode === 409
+  );
+  assert.throws(
+    () => service.resolveForSelection("set19-pbe"),
+    (error) => error.code === "season_context_not_found"
+  );
   assert.throws(
     () => service.resolveForSelection("set18-pbe"),
     (error) => error.code === "season_context_not_found"
@@ -198,25 +221,28 @@ test("Set 18 live catalog uses MetaTFT lookup localization without leaking Set 1
   }
 });
 
-test("disabled Set 17 retains isolated metadata but rejects selection and queries", () => {
+test("disabled Set 17 and Set 18 retain isolated metadata but reject selection and queries", () => {
   const service = createSeasonContextService();
 
-  const before = service.publicRecord(service.get("set17-live"));
-  for (const resolve of ["resolveForSelection", "resolveForQuery"]) {
-    assert.throws(() => service[resolve]("set17-live"), (error) => error.code === "season_context_not_selectable" && error.statusCode === 409);
+  for (const legacyId of ["set17-live", "set18-live"]) {
+    const record = service.publicRecord(service.get(legacyId));
+    for (const resolve of ["resolveForSelection", "resolveForQuery"]) {
+      assert.throws(() => service[resolve](legacyId), (error) => error.code === "season_context_not_selectable" && error.statusCode === 409);
+    }
+    assert.equal(record.selectable, false);
   }
-  assert.equal(before.selectable, false);
-  const after = service.publicRecord(service.resolveForQuery("set18-live"));
+  const before = service.publicRecord(service.get("set18-live"));
+  const after = service.publicRecord(service.resolveForQuery("set19-live"));
 
-  assert.equal(before.id, "set17-live");
-  assert.equal(after.id, "set18-live");
+  assert.equal(before.id, "set18-live");
+  assert.equal(after.id, "set19-live");
   assert.notEqual(after.theme.subtitle["zh-CN"], before.theme.subtitle["zh-CN"]);
   assert.notEqual(after.theme.colors.primary, before.theme.colors.primary);
   assert.notEqual(after.theme.wallpaper.seasonId, before.theme.wallpaper.seasonId);
   assert.equal(after.selectable, true);
 });
 
-test("Set 18 live requests reach the recommendation path while removed PBE and invalid contexts are rejected", async () => {
+test("Set 19 live requests reach the recommendation path while disabled S17/S18 and removed PBE contexts are rejected", async () => {
   let recommendationCalls = 0;
   let receivedPreferences = null;
   const runtime = createSmallWindowRuntime({
@@ -235,19 +261,26 @@ test("Set 18 live requests reach the recommendation path while removed PBE and i
         filteredBuilds: [],
         rankedBuilds: [],
         results: [],
-        text: "Set 18 ready"
+        text: "Set 19 ready"
       };
     }
   });
 
   const live = await handleRecommendRequest({
     input: "阵容排行",
-    seasonContextId: "set18-live"
+    seasonContextId: "set19-live"
   }, runtime);
-  const disabledSet17 = await handleRecommendRequest({input: "阵容排行", seasonContextId: "set17-live"}, runtime);
+  const disabledSet18 = await handleRecommendRequest({ input: "阵容排行", seasonContextId: "set18-live" }, runtime);
+  assert.equal(disabledSet18.statusCode, 409);
+  assert.equal(disabledSet18.payload.code, "season_context_not_selectable");
+  const disabledSet17 = await handleRecommendRequest({ input: "阵容排行", seasonContextId: "set17-live" }, runtime);
   assert.equal(disabledSet17.statusCode, 409);
   assert.equal(disabledSet17.payload.code, "season_context_not_selectable");
-  const removedPbe = await handleRecommendRequest({
+  const removedSet19Pbe = await handleRecommendRequest({
+    input: "阵容排行",
+    seasonContextId: "set19-pbe"
+  }, runtime);
+  const removedSet18Pbe = await handleRecommendRequest({
     input: "阵容排行",
     seasonContextId: "set18-pbe"
   }, runtime);
@@ -257,11 +290,13 @@ test("Set 18 live requests reach the recommendation path while removed PBE and i
   }, runtime);
 
   assert.equal(live.statusCode, 200);
-  assert.equal(live.payload.seasonContext.id, "set18-live");
+  assert.equal(live.payload.seasonContext.id, "set19-live");
   assert.equal(receivedPreferences.queue, "1100");
-  assert.equal(receivedPreferences.tftSet, "TFTSet18");
-  assert.equal(removedPbe.statusCode, 404);
-  assert.equal(removedPbe.payload.code, "season_context_not_found");
+  assert.equal(receivedPreferences.tftSet, "TFTSet19");
+  assert.equal(removedSet19Pbe.statusCode, 404);
+  assert.equal(removedSet19Pbe.payload.code, "season_context_not_found");
+  assert.equal(removedSet18Pbe.statusCode, 404);
+  assert.equal(removedSet18Pbe.payload.code, "season_context_not_found");
   assert.equal(invalid.statusCode, 404);
   assert.equal(invalid.payload.code, "season_context_not_found");
   assert.equal(recommendationCalls, 1);

@@ -257,7 +257,7 @@ test("ReactLoop and handleReactChatRequest execute game_mechanics_tables and pas
 
   const { payload: chatPayload } = await handleReactChatRequest({
     input: "S19 真实伤害350层收菜给什么",
-    seasonContextId: "set19-pbe"
+    seasonContextId: "set19-live"
   }, runtime);
 
   assert.equal(chatPayload.status, "completed", JSON.stringify(chatPayload));

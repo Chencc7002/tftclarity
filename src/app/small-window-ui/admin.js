@@ -35,7 +35,7 @@ const ROOT_CAUSE_LABELS = {
 
 const state = {
   activeView: "feedback",
-  seasonContextId: "set18-live",
+  seasonContextId: "set19-live",
   feedbackSource: "user_feedback",
   feedbackStatus: "open",
   feedbackCategory: "",
@@ -382,7 +382,7 @@ async function exportFeedbackToEval() {
   const evalCase = {
     id: `fb_${String(item.feedbackId).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48)}`,
     sourceFeedbackId: item.feedbackId,
-    seasonContextId: item.seasonContextId || "set19-pbe",
+    seasonContextId: item.seasonContextId || "set19-live",
     category: item.category,
     rootCauseTag: $("#drawer-root-cause").value || item.rootCauseTag || null,
     featureTag: $("#drawer-feature-tag").value.trim() || item.featureTag || null,

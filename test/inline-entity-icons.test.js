@@ -268,7 +268,7 @@ test("handleItemIconsRequest derives short radiant aliases from the base item in
     ]
   });
   const runtime = createSmallWindowRuntime({ catalog, fetchItems: false });
-  const payload = await handleItemIconsRequest(runtime, "set19-pbe");
+  const payload = await handleItemIconsRequest(runtime, "set19-live");
   const radiant = payload.items.find((item) => item.apiName === "DA_SpiritVisage_Radiant");
   assert.ok(radiant);
   assert.ok(radiant.aliases.includes("光明振奋"));

@@ -18,6 +18,7 @@ import {
   createSmallWindowRuntime,
   handleRecommendRequest
 } from "../src/app/small-window-server.js";
+import { createLegacySeasonFixture } from "./fixtures/season-context.js";
 
 const GALIO = "DA_Galio19";
 const LEONA = "DA_Leona19";
@@ -149,6 +150,7 @@ test("Quick Tasks for emblem rankings, emblem/item carriers, and unit builds sup
   let lastUnitBuildPlan = null;
 
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     catalog,
     fetchOfficialItemDetails: async () => itemDetails,

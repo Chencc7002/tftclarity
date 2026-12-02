@@ -10,6 +10,7 @@ import {
   createSmallWindowRuntime,
   handleReactChatRequest
 } from "../src/app/small-window-server.js";
+import { createLegacySeasonFixture } from "./fixtures/season-context.js";
 import { createReactDecisionProvider } from "../src/react/react-decision-provider.js";
 import { SkillRegistry } from "../src/skills/registry.js";
 import { UNIT_PLAY_GUIDANCE_SKILL_V1_5_11 } from "../src/skills/definitions/unit-play-guidance.js";
@@ -116,6 +117,7 @@ test("missing one frozen candidate Tool disables control instead of widening or 
 test("small-window control is default off and an invalid selector preserves the legacy broad-play path", async () => {
   let providerRequest = null;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     agentSkillsUnitPlayControlV1: "on",
     reactDecisionProvider: async (request) => {
@@ -138,6 +140,7 @@ test("exact selector activates 1.5.11 only for broad unit play and keeps Skill c
   const controlEvents = [];
   let providerRequest = null;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     agentSkillsUnitPlayControlV1: UNIT_PLAY_CANDIDATE_CONTROL_SELECTOR,
     onAgentSkillControl: (event) => { controlEvents.push(event); },
@@ -227,6 +230,7 @@ test("candidate decision profile injects the frozen guidance and projects only m
 test("narrow equipment queries never receive candidate control", async () => {
   let providerRequest = null;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     agentSkillsUnitPlayControlV1: UNIT_PLAY_CANDIDATE_CONTROL_SELECTOR,
     reactDecisionProvider: async (request) => {
@@ -288,6 +292,7 @@ test("production control seam completes the frozen two-card Tool sequence withou
   const toolRegistry = new ToolRegistry(createStructuredToolDefinitions());
   let toolId = 0;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     toolRegistry,
     toolExecutor: new ToolExecutor({

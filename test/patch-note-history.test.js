@@ -58,7 +58,7 @@ test("announcement renderer exposes trace anchors and buff/nerf visuals", () => 
   assert.match(styles, /\.patch-history-groups li:target/u);
 });
 
-test("18.7 is reachable from the active season and matches the mini program", () => {
+test("18.7 patch notes remain preserved on Set 18 metadata and match the mini program", () => {
   const season = createSeasonContextService().listPublic().find((record) => record.id === "set18-live");
   const patch = getPatchNote(season.theme.patchNoteVersion, "zh-CN");
   const mini = createRequire(import.meta.url)("../miniprogram/data/patch-notes.js");
@@ -66,7 +66,6 @@ test("18.7 is reachable from the active season and matches the mini program", ()
   assert.deepEqual(patch, getCurrentPatchNote());
   assert.equal(patch.publishedAt, "2026-11-18T10:50:40.000Z");
   assert.equal(patch.updatedAt, "2026-11-19");
-  assert.match(season.notices[0], /18\.7 国服/u);
   assert.match(season.theme.subtitle["en-US"], /18\.7/u);
   const changes = patch.history.flatMap((revision) => revision.groups.flatMap((group) => group.changes));
   assert.equal(changes.length, 38);

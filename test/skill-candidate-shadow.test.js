@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 
 import { createSmallWindowRuntime, handleReactChatRequest } from "../src/app/small-window-server.js";
+import { createLegacySeasonFixture } from "./fixtures/season-context.js";
 import { UNIT_PLAY_GUIDANCE_SKILL_V1_5_11 } from "../src/skills/definitions/unit-play-guidance.js";
 import { MemoryCacheStore } from "../src/index.js";
 import { parseSemanticTask } from "../src/understanding/semantic-task-parser.js";
@@ -21,6 +22,7 @@ async function run({ candidateShadow, baseShadow = false, candidateSkillDefiniti
   let projection = null;
   const events = [];
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     agentSkillsShadowV1: baseShadow,
     agentSkillsCandidateShadowV1: candidateShadow,
@@ -101,6 +103,7 @@ test("candidate Skill shadow fails open when its static definition is invalid", 
 test("a pending candidate shadow observer cannot delay the production response", async () => {
   let providerCalls = 0;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     agentSkillsCandidateShadowV1: true,
     onAgentSkillShadow: () => new Promise(() => {}),
@@ -124,6 +127,7 @@ test("candidate Skill shadow emits conservative no-selection telemetry for a nar
   let event = null;
   let providerQuestion = null;
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore: new MemoryCacheStore(),
     agentSkillsCandidateShadowV1: true,
     onAgentSkillShadow: (value) => { event = value; },

@@ -1,4 +1,5 @@
-export const DEFAULT_SEASON_CONTEXT_ID = "set18-live";
+export const DEFAULT_SEASON_CONTEXT_ID = "set19-live";
+export const LEGACY_SET18_SEASON_CONTEXT_ID = "set18-live";
 export const LEGACY_SEASON_CONTEXT_ID = "set17-live";
 
 export const CURRENT_PBE_SEASON_CONTEXT_ID = "set19-pbe";
@@ -6,8 +7,8 @@ export const CURRENT_PBE_SEASON_CONTEXT_ID = "set19-pbe";
 const CONTEXTS = [
   {
     id: DEFAULT_SEASON_CONTEXT_ID,
-    label: "Set 18 · 正式服",
-    season: 18,
+    label: "Set 19 · 正式服",
+    season: 19,
     environment: "live",
     mode: "standard",
     status: "live",
@@ -20,7 +21,55 @@ const CONTEXTS = [
       providerVersion: "metatft-live.v1",
       queue: "1100",
       patchPolicy: "latest",
-      currentPatch: "18.1",
+      currentPatch: "19.1",
+      explorerPatch: "current",
+      unitBuildPatch: "current",
+      compsPatch: "current",
+      tftSet: "TFTSet19",
+      lookupChannel: "latest",
+      lookupLocale: "zh_cn",
+      requestDeadlineMs: 20000
+    },
+    themeId: "set19",
+    theme: {
+      documentTitle: "TFTClarity｜云顶之弈 AI数据检索",
+      subtitle: {
+        "zh-CN": "S19 正式服 · 19.1",
+        "en-US": "Set 19 Live · 19.1"
+      },
+      colors: {
+        primary: "#7650ae",
+        secondary: "#d477c5"
+      },
+      wallpaper: {
+        seasonId: "set-19"
+      },
+      patchNoteVersion: null,
+      quickQuestions: {
+        "zh-CN": ["当前热门阵容", "真实伤害收菜奖励表", "娑娜怎么解锁？"],
+        "en-US": ["Show popular comps", "True Damage cashout table", "How to unlock Sona?"]
+      },
+      riskNotice: null
+    },
+    notices: ["已切换至 Set 19 正式服排位数据（支持段位筛选、棋子解锁条件及概率/羁绊奖励表查询）；本站 S18 数据查询已随上游停用。"]
+  },
+  {
+    id: LEGACY_SET18_SEASON_CONTEXT_ID,
+    label: "Set 18 · 暂不可用",
+    season: 18,
+    environment: "live",
+    mode: "standard",
+    status: "unavailable",
+    visible: true,
+    selectable: false,
+    isDefault: false,
+    catalogNamespace: LEGACY_SET18_SEASON_CONTEXT_ID,
+    source: {
+      provider: "metatft-live",
+      providerVersion: "metatft-live.v1",
+      queue: "1100",
+      patchPolicy: "latest",
+      currentPatch: "18.7",
       explorerPatch: "current",
       unitBuildPatch: "current",
       compsPatch: "current",
@@ -57,17 +106,17 @@ const CONTEXTS = [
       },
       riskNotice: null
     },
-    notices: ["S18“魔法森林”18.7 国服更新公告已同步，历史公告保留；腐蚀描述文本和 Esc 武器库操作状态详见公告。本站 S17 数据查询暂时停用。"]
+    notices: ["MetaTFT 正式服排位接口已切换至 S19，本站 S18 数据查询暂时停用，请使用 S19 正式服。历史数据保留。"]
   },
   {
     id: CURRENT_PBE_SEASON_CONTEXT_ID,
-    label: "Set 19 · PBE 测试服",
+    label: "Set 19 · PBE（已转正式服）",
     season: 19,
     environment: "pbe",
     mode: "standard",
-    status: "pbe",
-    visible: true,
-    selectable: true,
+    status: "unavailable",
+    visible: false,
+    selectable: false,
     isDefault: false,
     catalogNamespace: CURRENT_PBE_SEASON_CONTEXT_ID,
     source: {
@@ -96,11 +145,11 @@ const CONTEXTS = [
         "en-US": ["Show popular comps", "What does Annie's ability do?"]
       },
       riskNotice: {
-        "zh-CN": "当前使用 S19 PBE 数据，棋子、羁绊和统计会随测试服更新。",
-        "en-US": "Set 19 PBE units, traits and statistics can change during testing."
+        "zh-CN": "S19 已上线正式服，请使用 Set 19 · 正式服 查询。",
+        "en-US": "Set 19 is now live. Please switch to Set 19 Live."
       }
     },
-    notices: ["当前使用 S19 PBE 测试服数据。"]
+    notices: ["S19 已上线正式服，请切换至 Set 19 · 正式服。"]
   },
   {
     id: LEGACY_SEASON_CONTEXT_ID,

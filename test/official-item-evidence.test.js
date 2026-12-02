@@ -6,6 +6,7 @@ import { officialItemEvidenceFailure, officialItemBatchEvidenceFailure, currentO
 import { validateFinishAction } from "../src/react/termination-policy.js";
 import { createSmallWindowRuntime, createDefaultReactToolHandlerBundle } from "../src/app/small-window-server.js";
 import { MemoryCacheStore } from "../src/index.js";
+import { createLegacySeasonFixture } from "./fixtures/season-context.js";
 
 const payload = JSON.stringify({ season: "TFT18", version: "16.17", time: "2026-08-27T10:00:00Z",
   data: [{ englishName: "DA_SpearOfShojin", equipId: "1", name: "朔极之矛", effect: "每次普攻提供5额外法力值。" }] });
@@ -107,7 +108,7 @@ test("failed HTTP responses and legacy fetches do not create retrieval receipts"
 
 test("server-only opt-in refreshes an unattested cache once and shares that HTTP receipt", async () => {
   let calls = 0;
-  const runtime = createSmallWindowRuntime({cacheStore:new MemoryCacheStore(),officialItemDetailsFetch:async()=>{
+  const runtime = createSmallWindowRuntime({seasonContextService:createLegacySeasonFixture(),cacheStore:new MemoryCacheStore(),officialItemDetailsFetch:async()=>{
     calls += 1; return {ok:true,text:async()=>payload};
   }});
   const request = {seasonContextId:"set18-live",locale:"zh-CN",reactOfficialItemEvidenceV1:true};

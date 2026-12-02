@@ -261,8 +261,8 @@ test("resolves the outer Agent run deadline from options and environment", () =>
 
 test("item chart icons expose season, canonical identities and catalog aliases", async () => {
   const runtime = createSmallWindowRuntime({ cacheStore: new MemoryCacheStore(), catalog: createCatalog(), fetchItems: false });
-  const result = await handleItemIconsRequest(runtime, "set19-pbe");
-  assert.equal(result.seasonContext.id, "set19-pbe");
+  const result = await handleItemIconsRequest(runtime, "set19-live");
+  assert.equal(result.seasonContext.id, "set19-live");
   const item = result.items.find(entry => entry.apiName === "TFT_Item_GuinsoosRageblade");
   assert.ok(item.aliases.includes("羊刀"));
   assert.ok(item.iconUrl);
@@ -857,6 +857,7 @@ test("entity detail endpoint contract opens a catalog entry by stable id", async
 
 test("S18 entity detail redirects a duplicate MetaTFT id to the official CommunityDragon unit", async () => {
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     catalog: createCatalog({
       units: [
         { apiName: "DA_18_Diana", zhName: "Diana", aliases: ["Diana"] },
@@ -1660,7 +1661,7 @@ test("concurrent cold catalog loads share one request batch", async () => {
   const [firstEntry, secondEntry] = await Promise.all([first, second]);
 
   assert.equal(firstEntry, secondEntry);
-  assert.equal(runtime.catalogCache.get("set18-live:metatft-live.v1:current:1100"), firstEntry);
+  assert.equal(runtime.catalogCache.get("set19-live:metatft-live.v1:current:1100"), firstEntry);
   assert.equal(runtime.catalogLoadPromises.size, 0);
 });
 
@@ -1688,7 +1689,7 @@ test("invalidated slow catalog loads cannot overwrite a newer generation", async
 
   const staleLoad = loadRuntimeCatalog(runtime, {});
   await Promise.resolve();
-  invalidateRuntimeCatalog(runtime, "set18-live:metatft-live.v1:current:1100");
+  invalidateRuntimeCatalog(runtime, "set19-live:metatft-live.v1:current:1100");
   const freshEntry = await loadRuntimeCatalog(runtime, {});
   firstItemsGate.resolve();
   const staleEntry = await staleLoad;
@@ -1702,7 +1703,7 @@ test("invalidated slow catalog loads cannot overwrite a newer generation", async
     staleEntry.catalog.itemByApiName.get("TFT_Item_GuinsoosRageblade").raw.marker,
     1
   );
-  assert.equal(runtime.catalogCache.get("set18-live:metatft-live.v1:current:1100"), freshEntry);
+  assert.equal(runtime.catalogCache.get("set19-live:metatft-live.v1:current:1100"), freshEntry);
 });
 
 test("catalog load failures clear in-flight state and allow retry", async () => {
@@ -1722,12 +1723,12 @@ test("catalog load failures clear in-flight state and allow retry", async () => 
 
   await assert.rejects(loadRuntimeCatalog(runtime, {}), /alias store unavailable/);
   assert.equal(runtime.catalogLoadPromises.size, 0);
-  assert.equal(runtime.catalogCache.has("set18-live:metatft-live.v1:current:1100"), false);
+  assert.equal(runtime.catalogCache.has("set19-live:metatft-live.v1:current:1100"), false);
 
   const recovered = await loadRuntimeCatalog(runtime, {});
   assert.ok(recovered.catalog);
   assert.equal(aliasReads, 2);
-  assert.equal(runtime.catalogCache.get("set18-live:metatft-live.v1:current:1100"), recovered);
+  assert.equal(runtime.catalogCache.get("set19-live:metatft-live.v1:current:1100"), recovered);
 });
 
 test("small-window startup prewarms the dynamic catalog without delaying listen", async () => {
@@ -1749,10 +1750,10 @@ test("small-window startup prewarms the dynamic catalog without delaying listen"
     assert.deepEqual(prewarm, {
       ok: true,
       skipped: false,
-      key: "set18-live:metatft-live.v1:current:1100",
+      key: "set19-live:metatft-live.v1:current:1100",
       warning: null
     });
-    assert.equal(runtime.catalogCache.has("set18-live:metatft-live.v1:current:1100"), true);
+    assert.equal(runtime.catalogCache.has("set19-live:metatft-live.v1:current:1100"), true);
     await loadRuntimeCatalog(runtime, {});
     assert.deepEqual(calls, {
       items: 1,
@@ -2437,6 +2438,7 @@ test("comp-detail HTTP route accepts a rendered card's MetaTFT identifiers", asy
 test("Set 18 comp details prefer the latest CommunityDragon augment names", async () => {
   const apiName = "DA_18_RiftbeastTraitAugment";
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     catalog: createCatalog({ units: [], traits: [], items: [] }),
     cacheStore: new MemoryCacheStore(),
     fetchItems: false,
@@ -3239,6 +3241,7 @@ test("Set 18 single-item carrier quick task resolves Flora Fatalis emblem aliase
     units_overall: [{ unit: "DA_18_Ahri", places: [200, 180, 160, 140, 120, 100, 80, 60] }]
   };
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     catalog,
     cacheStore: new MemoryCacheStore(),
     fetchItems: false,
@@ -3348,6 +3351,7 @@ test("all Set 18 live equipment shortcuts resolve form entities directly and use
   });
   const plans = [];
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     catalog,
     cacheStore: new MemoryCacheStore(),
     fetchItems: false,
@@ -3472,6 +3476,7 @@ test("all Set 18 live comp and library shortcuts keep the selected season contex
   });
   const compStatsCalls = [];
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     catalog,
     cacheStore: new MemoryCacheStore(),
     fetchItems: false,
@@ -3578,6 +3583,7 @@ test("structured quick task validation rejects mismatched operations", async () 
 test("Set 18 live unit details use the static-data TTL, return retained cache immediately, and start one background refresh", async () => {
   const cacheStore = new MemoryCacheStore();
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     catalog: createCatalog({
       units: [{ apiName: "DA_18_Ahri", zhName: "阿狸", aliases: ["阿狸"] }],
       traits: [],
@@ -3795,7 +3801,7 @@ test("refresh requests invalidate only the active runtime catalog entry", async 
     builds: 2
   });
   assert.equal(runtime.catalogCache.has("other:999"), true);
-  assert.equal(runtime.catalogCache.has("set18-live:metatft-live.v1:current:1100:TFTSet18:latest:zh_cn"), true);
+  assert.equal(runtime.catalogCache.has("set19-live:metatft-live.v1:current:1100:TFTSet19:latest:zh_cn"), true);
 });
 
 test("handleRecommendRequest rejects empty input", async () => {

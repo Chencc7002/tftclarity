@@ -13,6 +13,7 @@ import { getOfficialPatchFacts } from "../src/data/official-patch-facts.js";
 import { createTftToolHandlers } from "../src/domain/tft/tool-handler-factory.js";
 import { buildOfficialPatchSemanticDocuments } from "../src/knowledge/official-patch-knowledge.js";
 import { createSmallWindowRuntime, handleReactChatRequest } from "../src/app/small-window-server.js";
+import { createLegacySeasonFixture } from "./fixtures/season-context.js";
 
 const flatten = (revision) => revision.groups.flatMap((group) => group.changes);
 
@@ -131,6 +132,7 @@ test("18.5 entity evidence and semantic documents are available to the Agent", a
 
 test("generic patch summaries recover deterministically when compressed model series fail grounding", async () => {
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     patchNumericSeriesGroundingMode: "enforce",
     reactDecisionProvider: async (request) => {
       const evidence = request.state.evidence.find((entry) => entry.toolName === "patch_facts");
@@ -178,6 +180,7 @@ test("generic patch summaries recover deterministically when compressed model se
 
 test("cross-patch summaries retain every cited patch after numeric grounding fallback", async () => {
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     patchNumericSeriesGroundingMode: "enforce",
     reactDecisionProvider: async (request) => {
       const patchEvidence = request.state.evidence.filter((entry) => entry.toolName === "patch_facts");

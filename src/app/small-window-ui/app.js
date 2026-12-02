@@ -82,7 +82,7 @@ const state = {
   itemRankingCategoryBeforeMixed: "ordinary_completed",
   mobileView: "chat",
   conclusionStreamText: "",
-  seasonContextId: "set18-live",
+  seasonContextId: "set19-live",
   seasonContexts: [],
   seasonContext: null,
   activeAnalysisContext: null,
@@ -633,7 +633,7 @@ async function loadSeasonContexts() {
     if (!preferred) throw new Error(t("seasonLoadFailed"));
     await selectSeasonContext(preferred.id, { reset: false, announce: false });
   } catch (error) {
-    state.seasonContextId = "set18-live";
+    state.seasonContextId = "set19-live";
     setStatus(error.message || t("seasonLoadFailed"), "error");
   }
 }

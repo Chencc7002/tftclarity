@@ -4,9 +4,15 @@ import test from "node:test";
 import {
   createDefaultReactToolHandlerBundle,
   compositionCardEvidenceIds,
-  createSmallWindowRuntime,
+  createSmallWindowRuntime as createBaseSmallWindowRuntime,
   handleReactChatRequest
 } from "../src/app/small-window-server.js";
+import { createLegacySeasonFixture } from "./fixtures/season-context.js";
+
+const createSmallWindowRuntime = (options = {}) => createBaseSmallWindowRuntime({
+  seasonContextService: createLegacySeasonFixture(),
+  ...options
+});
 import { createCatalog, MemoryCacheStore } from "../src/index.js";
 import {
   attachSessionEvidenceSnapshotHashes,

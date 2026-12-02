@@ -4,6 +4,7 @@ import { ToolRegistry, ToolExecutor, createStructuredToolDefinitions, createTftT
 import { getPatchNote, CURRENT_PATCH_VERSION } from '../src/app/small-window-ui/patch-notes.js';
 import { associateOfficialPatchChanges } from '../src/data/official-patch-evidence.js';
 import { createSmallWindowRuntime, handleReactChatRequest } from '../src/app/small-window-server.js';
+import { createLegacySeasonFixture } from './fixtures/season-context.js';
 
 test('September 14 hotfix appends source-dated facts and keeps release values intact', () => {
  const facts=getOfficialPatchFacts({patch:'18.2'});
@@ -72,7 +73,7 @@ test('18.2 source-linked knowledge is searchable without substituting 18.1',asyn
 });
 
 test('ReAct completes an Ahri answer with validated 18.2 evidence and both directions',async()=>{
- const runtime=createSmallWindowRuntime({reactDecisionProvider:async request=>{
+ const runtime=createSmallWindowRuntime({seasonContextService:createLegacySeasonFixture(),reactDecisionProvider:async request=>{
   const e=request.state.evidence.find(x=>x.toolName==='patch_facts');
   if(!e)return {schemaVersion:'react-action.v1',type:'call_tool',tool:'patch_facts',arguments:{patch:'18.2',locale:'zh-CN'},purposeCode:'retrieve_supporting_knowledge'};
   assert.equal(e.value.status,'found');

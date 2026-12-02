@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { MemoryCacheStore } from "../src/data/cache-store.js";
 import { createSmallWindowRuntime, handleReactChatRequest } from "../src/app/small-window-server.js";
+import { createLegacySeasonFixture } from "./fixtures/season-context.js";
 import { buildPatchAnnouncementRecovery } from "../src/react/patch-summary-answer.js";
 import { getOfficialPatchFacts } from "../src/data/official-patch-facts.js";
 import { validateFinishAction } from "../src/react/termination-policy.js";
@@ -12,6 +13,7 @@ async function run({ mode = "enforce", input = "那18.6的公告呢？", citatio
   const cacheStore = new MemoryCacheStore();
   const events = [];
   const runtime = createSmallWindowRuntime({
+    seasonContextService: createLegacySeasonFixture(),
     cacheStore, patchSummaryRecoveryMode: mode,
     reactDecisionProvider: async ({ state }) => {
       const evidence = state.evidence.find((e) => e.toolName === "patch_facts");
