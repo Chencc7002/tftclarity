@@ -324,8 +324,9 @@ function applyRequestBoundEquipmentScope(action, request = {}) {
 function unnecessaryEquipmentClarificationErrors(action, request = {}) {
   if (action?.type !== "ask_user") return [];
   const userText = equipmentScopeUserText(request);
-  // Named comparisons and owned-item completion can legitimately need item identities.
+  // Named comparisons, owned-item completion, and item-identity encyclopedia lookups can legitimately ask for clarification.
   if (/对比|比较|二选一|哪两个|已有|已经有|compare|versus|\bvs\b/iu.test(userText)) return [];
+  if (/(?:叫什么|叫甚麼|叫啥|是什么装备|什么效果|怎么合成|原名|全称|图鉴|圖鑑|武器图|武器圖)/u.test(userText)) return [];
   if ((action.missingFields ?? []).some((field) => ["unit", "unitName", "champion", "hero"].includes(field))) return [];
   const categoryRankingRequest = (
     requestedEquipmentCategoryScope(userText)?.itemCategories.some((category) => category !== "ordinary_completed")
@@ -2579,7 +2580,7 @@ export class ReactLoop {
           type: "decision_rejected",
           tool: action.tool,
           errors: itemCarrierValidation.errors,
-          repairInstruction: "Resolve each named item with entity_catalog_query first and use its category as well as its exact apiName. emblem_carriers and emblem_rankings accept only emblem (转职纹章), never artifact (神器). For non-emblem carriers use item_carrier_rankings if available, preserving supported user filters; obtain item_details for suitability. A tool/category mismatch does not mean source data is unavailable. Never use historical evidence as current resolution."
+          repairInstruction: "Resolve each named item with entity_catalog_query first and use its category as well as its exact apiName. If the user asks how a specific item performs on ONE specific champion (e.g. '佛耶戈的夜之锋刃怎么样'), use unit_builds with that champion's apiName and performanceItem instead of item_carrier_rankings. emblem_carriers and emblem_rankings accept only emblem (转职纹章), never artifact (神器). For non-emblem carriers use item_carrier_rankings if available, preserving supported user filters; obtain item_details for suitability. A tool/category mismatch does not mean source data is unavailable. Never use historical evidence as current resolution."
         }, { progress: false });
         emit("decision_rejected", {
           iteration: state.decisions.length,

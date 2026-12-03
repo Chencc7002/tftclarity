@@ -347,9 +347,39 @@ function roundedCompositionTrendMagnitudeIsSupported(token, entries) {
   return values.some((value) => Math.abs(value - claimed) <= tolerance);
 }
 
+function entityCatalogCountIsSupported(token, entries) {
+  if (token.endsWith("%") || token.includes(".")) return false;
+  const claimed = Number(token);
+  if (!Number.isInteger(claimed) || claimed < 0) return false;
+  for (const entry of entries) {
+    if (entry?.toolName !== "entity_catalog_query" && entry?.value?.type !== "entity_catalog_results") continue;
+    const rows = Array.isArray(entry?.value?.results) ? entry.value.results : [];
+    if (!rows.length) continue;
+    if (rows.length === claimed || Number(entry?.value?.total) === claimed) return true;
+    const byTraitCount = new Map();
+    const byCost = new Map();
+    for (const row of rows) {
+      const tc = Number(row?.traitCount ?? (Array.isArray(row?.traitNames) ? row.traitNames.length : 0));
+      if (tc > 0) {
+        if (tc === claimed) return true;
+        byTraitCount.set(tc, (byTraitCount.get(tc) ?? 0) + 1);
+      }
+      const cost = Number(row?.cost);
+      if (Number.isFinite(cost) && cost > 0) {
+        if (cost === claimed) return true;
+        byCost.set(cost, (byCost.get(cost) ?? 0) + 1);
+      }
+    }
+    for (const count of byTraitCount.values()) if (count === claimed) return true;
+    for (const count of byCost.values()) if (count === claimed) return true;
+  }
+  return false;
+}
+
 function numericClaimIsSupported(token, entries) {
   return roundedNumericClaimIsSupported(token, entries)
-    || roundedCompositionTrendMagnitudeIsSupported(token, entries);
+    || roundedCompositionTrendMagnitudeIsSupported(token, entries)
+    || entityCatalogCountIsSupported(token, entries);
 }
 
 function exactFields(value, allowed, label, errors) {

@@ -521,6 +521,12 @@ const PARAMETER_SCHEMAS = Object.freeze({
     not: { required: ["names", "apiNames"] },
     properties: {
       cost: { oneOf: [{ type: "integer" }, { type: "array", items: { type: "integer" } }] },
+      traitCount: {
+        oneOf: [
+          { type: "integer", minimum: 1, maximum: 5 },
+          { type: "array", items: { type: "integer", minimum: 1, maximum: 5 } }
+        ]
+      },
       traits: { type: "array", items: { type: "string" } },
       names: {
         type: "array",

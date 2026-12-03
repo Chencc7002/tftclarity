@@ -223,12 +223,16 @@ function compare(sort) {
 function unitRecords(catalog, details) {
   return (catalog?.units ?? []).map((unit) => {
     const official = details?.units?.get?.(unit.apiName) ?? {};
+    const traits = array(unit.traits);
+    const traitNames = array(official.traitNames ?? unit.traitNames);
+    const traitCount = traitNames.length || traits.length;
     return {
       apiName: unit.apiName,
       name: displayName({ ...unit, ...official }),
       cost: Number.isFinite(Number(official.cost ?? unit.cost)) ? Number(official.cost ?? unit.cost) : null,
-      traits: array(unit.traits),
-      traitNames: array(official.traitNames ?? unit.traitNames),
+      traits,
+      traitNames,
+      traitCount,
       current: unit.current !== false
     };
   });
@@ -285,6 +289,7 @@ export function queryEntityCatalog({ catalog, details, input = {}, updatedAt, na
       : traitRecords(catalog, details);
   results = results.filter((record) => {
     if (filters.cost !== undefined && !array(filters.cost).map(Number).includes(Number(record.cost))) return false;
+    if (filters.traitCount !== undefined && entityType === "unit" && !array(filters.traitCount).map(Number).includes(Number(record.traitCount))) return false;
     if (filters.apiNames && !array(filters.apiNames).map(String).includes(record.apiName)) return false;
     if (filters.categories && !array(filters.categories).map(String).includes(record.category)) return false;
     if (filters.current !== undefined && record.current !== filters.current) return false;

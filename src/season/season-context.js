@@ -46,8 +46,8 @@ const CONTEXTS = [
       },
       patchNoteVersion: null,
       quickQuestions: {
-        "zh-CN": ["当前热门阵容", "真实伤害收菜奖励表", "娑娜怎么解锁？"],
-        "en-US": ["Show popular comps", "True Damage cashout table", "How to unlock Sona?"]
+        "zh-CN": ["当前热门阵容", "当前版本阵容趋势", "真实伤害收菜奖励表"],
+        "en-US": ["Show popular comps", "Show comp trends", "True Damage cashout table"]
       },
       riskNotice: null
     },

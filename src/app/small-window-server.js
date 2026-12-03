@@ -4908,6 +4908,7 @@ export function createSmallWindowCacheStore(options = {}) {
 }
 
 const llmQuotaRequestContext = new AsyncLocalStorage();
+const llmRequestSeasonContext = new AsyncLocalStorage();
 
 function createLlmQuotaTracker(accessService, visitor) {
   if (
@@ -4941,10 +4942,16 @@ function createLlmQuotaTracker(accessService, visitor) {
   };
 }
 
-function runWithLlmQuotaTracker(context, fn) {
+function runWithLlmQuotaTracker(context, fn, seasonContextId = null) {
+  const resolvedSeasonId = String(seasonContextId ?? "").trim() || null;
+  const runScoped = (tracker) => (
+    resolvedSeasonId
+      ? llmRequestSeasonContext.run(resolvedSeasonId, () => fn(tracker))
+      : fn(tracker)
+  );
   const tracker = createLlmQuotaTracker(context?.accessService, context?.visitor);
-  if (!tracker) return fn(null);
-  return llmQuotaRequestContext.run(tracker, () => fn(tracker));
+  if (!tracker) return runScoped(null);
+  return llmQuotaRequestContext.run(tracker, () => runScoped(tracker));
 }
 
 function extractLlmUsageTokens(usage = {}) {
@@ -4971,6 +4978,7 @@ function recordLlmUsageForRuntime(runtime, defaultStage, entry = {}) {
   const durationMs = Number.isFinite(Number(entry.durationMs)) ? Math.round(Number(entry.durationMs)) : null;
   const attempts = Number.isInteger(Number(entry.attempts)) && Number(entry.attempts) > 0 ? Number(entry.attempts) : 1;
   const seasonContextId = entry.seasonContextId
+    ?? llmRequestSeasonContext.getStore()
     ?? runtime.seasonContextService?.defaultContextId
     ?? DEFAULT_SEASON_CONTEXT_ID;
 
@@ -6944,10 +6952,19 @@ async function handleRecommendRequestInternal(body, runtime, context = {}) {
     )
     : null;
   const shouldLoadCompItemDetails = requestsSoftCompItemDemand(input, parsedForIntent);
-  const answerModeRoute = requestRuntime.answerModeRouter.route({
-    input,
-    parsed: parsedForIntent
-  });
+  const answerModeRoute = quickTask
+    ? {
+      schemaVersion: "answer_mode_route.v1",
+      mode: "structured",
+      retrievalScopes: [],
+      patchNotesRequested: false,
+      currentBestRequired: false,
+      reasonCodes: ["quick_task_structured"]
+    }
+    : requestRuntime.answerModeRouter.route({
+      input,
+      parsed: parsedForIntent
+    });
   const currentStatsRank = [
     ...(parsedForIntent.rankFilter ?? preferences.rankFilter ?? DEFAULT_QUERY_OPTIONS.rankFilter)
   ].map((rank) => String(rank).toUpperCase()).sort().join(",");
@@ -7328,8 +7345,10 @@ async function handleRecommendRequestInternal(body, runtime, context = {}) {
       );
     }
   }
-  let conclusionItemDetails = runtime.officialItemDetails;
-  let conclusionEntityDetails = runtime.officialEntityDetails;
+  let conclusionItemDetails = usesMetaTftLookupDetails(seasonContext)
+    ? (entityDetails?.items ?? (hasInjectedOfficialItemDetails(runtime) ? runtime.officialItemDetails : null))
+    : runtime.officialItemDetails;
+  let conclusionEntityDetails = entityDetails ?? runtime.officialEntityDetails;
   const equipmentConclusion = [
     "unit_build_rankings",
     "unit_build_completion",
@@ -7730,7 +7749,7 @@ export async function handleRecommendRequest(body, runtime, context = {}) {
         }
       }
       return result;
-    });
+    }, body?.seasonContextId ?? runtime.seasonContextService?.defaultContextId ?? DEFAULT_SEASON_CONTEXT_ID);
     if (
       bridgeLifecycle.reservation
       && response?.payload?.conversationBridge?.status !== "saved"
@@ -9409,7 +9428,14 @@ export function createAgentSkillControlLogObserver(write = console.info) {
 }
 
 export async function handleReactChatRequest(body, runtime, context = {}) {
-  return runWithLlmQuotaTracker(context, () => handleReactChatRequestInternal(body, runtime, context));
+  const seasonContextId = body?.seasonContextId
+    ?? runtime?.seasonContextService?.defaultContextId
+    ?? DEFAULT_SEASON_CONTEXT_ID;
+  return runWithLlmQuotaTracker(
+    context,
+    () => handleReactChatRequestInternal(body, runtime, context),
+    seasonContextId
+  );
 }
 
 async function handleReactChatRequestInternal(body, runtime, context = {}) {
@@ -9458,6 +9484,34 @@ async function handleReactChatRequestInternal(body, runtime, context = {}) {
         error: "ReAct chat decision provider is not configured"
       }
     };
+  }
+  const hasPriorConversation = (normalizedRequest.messages?.length ?? 0) > 0
+    || (normalizedRequest.historyQueryIds?.length ?? 0) > 0;
+  if (!hasPriorConversation && runtime.systemInteractionRouter) {
+    const systemGreeting = runtime.systemInteractionRouter.route({ input: normalizedRequest.input });
+    if (systemGreeting?.handled && systemGreeting.interactionType === "greeting") {
+      const greetingAnswer = String(normalizedRequest.locale ?? "").toLowerCase().startsWith("en")
+        ? "Hi! I am your TFT data & strategy assistant. Ask me about Set 19 Live comps, champion builds, item comparisons, unlock conditions, or odds & trait reward tables."
+        : systemGreeting.answer;
+      return {
+        statusCode: 200,
+        payload: {
+          ok: true,
+          type: "react_chat_result",
+          status: "completed",
+          terminationReason: "completed",
+          answer: greetingAnswer,
+          answerOrigin: "system_greeting",
+          evidence: [],
+          evidenceIds: [],
+          warnings: [],
+          safetyMetrics: {
+            actualToolCalls: 0,
+            llmCalls: 0
+          }
+        }
+      };
+    }
   }
   let jevIntentAdvisory = null;
   let jevIntentObservation = null;

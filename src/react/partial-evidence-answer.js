@@ -143,6 +143,13 @@ export function partialEvidenceSummary(entries = []) {
     if (resolved.length) {
       add(entry, `已确认查询对象：${[...new Set(resolved)].join("、")}。`);
       limitations.push("目前只有名称识别结果，缺少回答所需的详细资料或表现统计，不能据此推荐出装或判断强弱。");
+    } else if (!entry.value?.resolution && list(entry.value?.results).length) {
+      const rows = list(entry.value.results);
+      const labels = rows.slice(0, 20).map((row) => name(row)).filter(Boolean);
+      if (labels.length) {
+        const suffix = rows.length > labels.length ? `等共 ${rows.length} 项` : `（共 ${rows.length} 项）`;
+        add(entry, `当前赛季目录中符合条件的条目：${labels.join("、")}${suffix}。`);
+      }
     }
   }
   return { findings: [...new Set(findings)], limitations: [...new Set(limitations)], evidenceIds: [...new Set(evidenceIds)] };
