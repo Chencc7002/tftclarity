@@ -15,6 +15,8 @@ import { validateFinishAction } from "../src/react/termination-policy.js";
 import { buildPartialEvidenceAnswer } from "../src/react/partial-evidence-answer.js";
 import { EvidenceLedger } from "../src/react/evidence-ledger.js";
 import { resolveRewardTableKey } from "../src/data/metatft-tables.js";
+import { compactEvidenceValueForModel } from "../src/react/compact-evidence-for-model.js";
+import { createReactDecisionProvider } from "../src/react/react-decision-provider.js";
 import {
   createSmallWindowRuntime,
   handleReactChatRequest,
@@ -335,4 +337,119 @@ test("resolveRewardTableKey maps Miss Fortune / 女枪 / DA_MissFortune19 aliase
   for (const raw of ["女枪", "女枪奖励表", "厄运小姐", "DA_MissFortune19", "missfortune", "8bit"]) {
     assert.equal(resolveRewardTableKey(raw, available), "eight_bit", `failed for ${raw}`);
   }
+});
+
+test("compactEvidenceValueForModel strips composition_rankings boilerplate while preserving plans and grounding facts", () => {
+  const sample = {
+    schemaVersion: "composition-resolution.v1",
+    type: "composition_rankings",
+    resolution: { mention: "", normalizedMention: "", status: "unfiltered", candidateCount: 15 },
+    source: { provider: "MetaTFT", clusterId: "1901", updatedAt: "2026-12-05T00:00:00Z" },
+    results: Array.from({ length: 5 }, (_, idx) => ({
+      compositionRef: { compId: `comp-${idx + 1}`, name: `阵容${idx + 1}`, patch: "current", clusterId: "1901" },
+      teamPlannerCode: "0234567890abcdef0123456789abcdef01234567",
+      source: { provider: "MetaTFT", clusterId: "1901", updatedAt: "2026-12-05T00:00:00Z" },
+      stats: { games: 12000, avgPlacement: 3.92, top4Rate: 0.603, winRate: 0.165 },
+      traits: [{ apiName: "DA_TraitA", filterId: "DA_TraitA_4", name: "古典乐", tier: 4, iconUrl: "https://cdn/t.png" }],
+      members: Array.from({ length: 8 }, (__, mIdx) => ({
+        apiName: `DA_Unit${mIdx}19`,
+        name: `棋子${mIdx}`,
+        iconUrl: `https://cdn/u${mIdx}.png`,
+        core: mIdx < 3,
+        relations: ["member_of_comp", ...(mIdx < 3 ? ["itemized_core_candidate"] : [])],
+        roleEvidence: {
+          memberOfComp: "supported",
+          itemizedCoreCandidate: mIdx < 3 ? "supported" : "not_observed",
+          coreMember: "unknown",
+          primaryCarry: "unknown",
+          primaryTank: "unknown",
+          flexSlot: "unknown"
+        },
+        officialProfile: { cost: 4, role: "ADCarry", traits: ["古典乐"] },
+        itemizationEvidence: mIdx < 3 ? {
+          games: 5000,
+          averagePlacement: 3.8,
+          items: ["DA_ItemA", "DA_ItemB"],
+          displayItems: [
+            { apiName: "DA_ItemA", name: "无尽", iconUrl: "https://cdn/i1.png" },
+            { apiName: "DA_ItemB", name: "轻语", iconUrl: "https://cdn/i2.png" }
+          ],
+          evidencePath: `/members/${mIdx}/itemizationEvidence`
+        } : null
+      })),
+      tacticalDetailQueryPlan: {
+        schemaVersion: "composition-tactical-detail-query.v1",
+        status: "ready",
+        compositionId: `${100 + idx}`,
+        clusterId: "1901",
+        units: ["DA_Unit019", "DA_Unit119"],
+        seasonContextId: "set19-live"
+      },
+      itemContentionQueryPlan: {
+        schemaVersion: "item-contention-query-plan.v1",
+        status: "ready",
+        compositionId: `comp-${idx + 1}`,
+        selectionBasis: "itemized_core_candidate_games_desc",
+        entities: [{ apiName: "DA_Unit019", name: "棋子0" }],
+        apiNames: ["DA_Unit019"],
+        optionsPerUnit: 3,
+        totalCandidateCount: 3,
+        omittedCandidateCount: 0
+      }
+    }))
+  };
+  const before = JSON.stringify(sample);
+  const compacted = compactEvidenceValueForModel(sample);
+  const after = JSON.stringify(compacted);
+  assert.equal(JSON.stringify(sample), before, "source evidence must not be mutated");
+  assert.doesNotMatch(after, /teamPlannerCode|roleEvidence|evidencePath|selectionBasis|iconUrl/u);
+  assert.equal(compacted.results[0].tacticalDetailQueryPlan.compositionId, "100");
+  assert.deepEqual(compacted.results[0].itemContentionQueryPlan.apiNames, ["DA_Unit019"]);
+  assert.equal(compacted.results[0].members[0].itemizationEvidence.displayItems[0].apiName, "DA_ItemA");
+  assert.equal(compacted.source.clusterId, "1901");
+  const reduction = 1 - (after.length / before.length);
+  assert.ok(reduction >= 0.35, `expected >=35% compaction on composition_rankings, got ${(reduction * 100).toFixed(1)}%`);
+});
+
+test("createReactDecisionProvider normalizes minor action slips without burning a retry and retries transient HTTP 503", async () => {
+  let calls = 0;
+  const events = [];
+  const provider = createReactDecisionProvider({
+    endpoint: "https://example.test/chat/completions",
+    model: "doubao-seed-2-0-mini-260428",
+    transientRetryBackoffMs: 1,
+    onRequestLog: (event) => events.push(event),
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) {
+        return { ok: false, status: 503, text: async () => "service temporarily unavailable" };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                type: "call_tool",
+                tool: "comps_rankings",
+                purposeCode: "retrieve_rankings",
+                answer: null
+              })
+            }
+          }]
+        })
+      };
+    }
+  });
+  const result = await provider({
+    state: { question: "强势阵容", transcript: [] },
+    toolCatalog: [{ name: "comps_rankings", inputSchema: { type: "object" } }]
+  });
+  assert.equal(calls, 2);
+  assert.equal(events[0].status, "retry");
+  assert.equal(result.action.schemaVersion, "react-action.v1");
+  assert.equal(result.action.type, "call_tool");
+  assert.equal(result.action.tool, "comps_rankings");
+  assert.deepEqual(result.action.arguments, {});
+  assert.equal(result.action.purposeCode, "other");
 });

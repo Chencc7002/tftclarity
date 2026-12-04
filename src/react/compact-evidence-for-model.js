@@ -18,7 +18,10 @@ const RECURSIVE_STRIP_KEYS = new Set([
   "profileBinding",
   "profileSource",
   "profileKey",
-  "lineupSignature"
+  "lineupSignature",
+  "teamPlannerCode",
+  "roleEvidence",
+  "evidencePath"
 ]);
 
 const TOP_LEVEL_STRIP_KEYS = new Set([
@@ -56,6 +59,8 @@ const STATS_META_STRIP_TYPES = new Set([
   "unit_item_comparison",
   "unit_builds_batch_results",
   "comp_rankings",
+  "composition_rankings",
+  "composition_resolution",
   "comp_trends",
   "comp_analysis"
 ]);
@@ -94,18 +99,63 @@ function compactNestedValue(value, depth = 0) {
   return result;
 }
 
+function compactCompositionRow(row, hasTopLevelSource) {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return compactNestedValue(row, 2);
+  const compacted = {};
+  for (const [key, entry] of Object.entries(row)) {
+    if (RECURSIVE_STRIP_KEYS.has(key)) continue;
+    if (hasTopLevelSource && key === "source") continue;
+    if (key === "members" && Array.isArray(entry)) {
+      compacted.members = entry.map((member) => {
+        if (!member || typeof member !== "object") return member;
+        const m = compactNestedValue(member, 3);
+        if (m.itemizationEvidence && Array.isArray(m.itemizationEvidence.displayItems) && m.itemizationEvidence.displayItems.length) {
+          const { items: _dupItems, ...restItemization } = m.itemizationEvidence;
+          m.itemizationEvidence = restItemization;
+        }
+        return m;
+      });
+      continue;
+    }
+    if (key === "tacticalDetailQueryPlan" && entry && typeof entry === "object") {
+      const { schemaVersion: _sv, ...restPlan } = compactNestedValue(entry, 3);
+      compacted.tacticalDetailQueryPlan = restPlan;
+      continue;
+    }
+    if (key === "itemContentionQueryPlan" && entry && typeof entry === "object") {
+      const {
+        schemaVersion: _sv,
+        selectionBasis: _sb,
+        totalCandidateCount: _tcc,
+        omittedCandidateCount: _occ,
+        ...restPlan
+      } = compactNestedValue(entry, 3);
+      compacted.itemContentionQueryPlan = restPlan;
+      continue;
+    }
+    compacted[key] = compactNestedValue(entry, 2);
+  }
+  return compacted;
+}
+
 export function compactEvidenceValueForModel(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   const resultType = String(value.type ?? "");
   const stripMeta = STATS_META_STRIP_TYPES.has(resultType);
   const omitDuplicateImproving = resultType === "comp_trends"
     && sameCompIdSequence(value.rising, value.improving);
+  const isCompositionRankings = resultType === "composition_rankings" || resultType === "comp_rankings";
+  const hasTopLevelSource = Boolean(value.source && typeof value.source === "object");
 
   const compacted = {};
   for (const [key, entry] of Object.entries(value)) {
     if (TOP_LEVEL_STRIP_KEYS.has(key) || RECURSIVE_STRIP_KEYS.has(key)) continue;
     if (stripMeta && key === "meta") continue;
     if (omitDuplicateImproving && key === "improving") continue;
+    if (isCompositionRankings && key === "results" && Array.isArray(entry)) {
+      compacted.results = entry.map((row) => compactCompositionRow(row, hasTopLevelSource));
+      continue;
+    }
     if (key === "query" && entry && typeof entry === "object" && !Array.isArray(entry)) {
       compacted.query = compactQueryObject(entry);
       continue;

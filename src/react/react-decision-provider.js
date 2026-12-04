@@ -1,5 +1,11 @@
 import { selectedEntityConfirmation } from "./entity-confirmation.js";
-import { validateReactAction } from "./react-action.js";
+import {
+  REACT_ACTION_SCHEMA_VERSION,
+  REACT_ACTION_TYPES,
+  REACT_ASK_REASON_CODES,
+  REACT_PURPOSE_CODES,
+  validateReactAction
+} from "./react-action.js";
 import { requestedEquipmentCategoryScope } from "../domain/tft/equipment-category-scope.js";
 import {
   compactEvidenceEntryForModel,
@@ -95,6 +101,73 @@ const REACT_DECISION_CONTRACT_V5 = REACT_DECISION_CONTRACT
   .join("\n");
 
 const RESPONSE_LANGUAGE_POLICY = "runContext.locale is authoritative for response language. For en-US, write every user-facing field in English, including finish.answer, narrative text, and ask_user.question, even when the query, history, entity names, or evidence are Chinese. For zh-CN, write those fields in Simplified Chinese. Never translate stable API names, evidence IDs, URLs, numeric values, schema fields, or exact tool arguments.";
+
+const ALLOWED_ACTION_FIELDS = Object.freeze({
+  call_tool: new Set(["schemaVersion", "type", "tool", "arguments", "purposeCode"]),
+  ask_user: new Set(["schemaVersion", "type", "question", "missingFields", "reasonCode"]),
+  finish: new Set(["schemaVersion", "type", "answer", "evidenceIds", "reasonCode", "narrative"])
+});
+const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
+const TRANSIENT_RETRY_BACKOFF_MS = 200;
+
+function waitForBackoff(ms, signal) {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+// Deterministic, zero-privilege normalization of minor structural slips from compact JSON models
+// (e.g. omitted schemaVersion, null sibling keys, non-enum purposeCode, string missingFields).
+// Never invents tools, arguments, evidenceIds, or finish reasonCodes.
+function normalizeMinorActionShape(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const candidate = { ...raw };
+  if (!candidate.type && REACT_ACTION_TYPES.includes(candidate.action)) {
+    candidate.type = candidate.action;
+    delete candidate.action;
+  }
+  if (!REACT_ACTION_TYPES.includes(candidate.type)) return raw;
+  if (candidate.schemaVersion == null || candidate.schemaVersion === "") {
+    candidate.schemaVersion = REACT_ACTION_SCHEMA_VERSION;
+  }
+  const allowed = ALLOWED_ACTION_FIELDS[candidate.type];
+  for (const key of Object.keys(candidate)) {
+    if (!allowed.has(key) && (candidate[key] === null || candidate[key] === undefined)) {
+      delete candidate[key];
+    }
+  }
+  if (candidate.type === "call_tool") {
+    if (candidate.arguments === undefined) candidate.arguments = {};
+    if (!REACT_PURPOSE_CODES.includes(candidate.purposeCode)) {
+      candidate.purposeCode = "other";
+    }
+  } else if (candidate.type === "ask_user") {
+    if (typeof candidate.missingFields === "string" && candidate.missingFields.trim()) {
+      candidate.missingFields = [candidate.missingFields.trim()];
+    } else if (!Array.isArray(candidate.missingFields) || candidate.missingFields.length === 0) {
+      candidate.missingFields = ["context"];
+    }
+    if (!REACT_ASK_REASON_CODES.includes(candidate.reasonCode)) {
+      candidate.reasonCode = "missing_context";
+    }
+  } else if (candidate.type === "finish") {
+    if (candidate.evidenceIds == null) candidate.evidenceIds = [];
+  }
+  return candidate;
+}
 
 function contentFromPayload(payload) {
   if (typeof payload?.output_text === "string") return payload.output_text;
@@ -668,31 +741,63 @@ export function createReactDecisionProvider(options = {}) {
           : reactDecisionMessages(request, repairNote, options.cacheNamespace, guidanceRenderer,
             tacticalPresentationScope, guidanceOverride, decisionPromptVersion);
         const messages = applyUnitPlayCandidateDecisionProfile(rawMessages, candidateProfile);
-        const response = await fetchImpl(options.endpoint, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            ...(options.apiKey ? { authorization: `Bearer ${options.apiKey}` } : {})
-          },
-          body: JSON.stringify({
+        let response;
+        try {
+          response = await fetchImpl(options.endpoint, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              ...(options.apiKey ? { authorization: `Bearer ${options.apiKey}` } : {})
+            },
+            body: JSON.stringify({
+              model: options.model,
+              messages,
+              temperature: Number(options.temperature ?? 0),
+              max_tokens: repairNote ? Math.min(configuredMaxTokens, 700) : configuredMaxTokens,
+              ...(options.includeResponseFormat === false
+                ? {}
+                : { response_format: { type: "json_object" } }),
+              ...thinkingRequestParams(options.model, options.thinkingMode)
+            }),
+            signal: controller.signal
+          });
+        } catch (fetchError) {
+          if (fetchError?.name === "AbortError" || controller.signal.aborted || attempt >= MAX_DECISION_ATTEMPTS) {
+            throw fetchError;
+          }
+          lastError = fetchError;
+          options.onRequestLog?.({
+            status: "retry",
+            requestKind: "react_decision",
             model: options.model,
-            messages,
-            temperature: Number(options.temperature ?? 0),
-            max_tokens: repairNote ? Math.min(configuredMaxTokens, 700) : configuredMaxTokens,
-            ...(options.includeResponseFormat === false
-              ? {}
-              : { response_format: { type: "json_object" } }),
-            ...thinkingRequestParams(options.model, options.thinkingMode)
-          }),
-          signal: controller.signal
-        });
+            attempt,
+            durationMs: Math.max(0, performance.now() - startedAt),
+            error: String(fetchError?.message ?? fetchError).slice(0, 300)
+          });
+          await waitForBackoff(Number(options.transientRetryBackoffMs ?? TRANSIENT_RETRY_BACKOFF_MS), controller.signal);
+          continue;
+        }
         if (!response.ok) {
           const responseText = typeof response.text === "function" ? await response.text() : "";
-          throw new Error(`react decision provider returned HTTP ${response.status}: ${responseText.slice(0, 300)}`);
+          const httpError = new Error(`react decision provider returned HTTP ${response.status}: ${responseText.slice(0, 300)}`);
+          if (RETRYABLE_HTTP_STATUSES.has(Number(response.status)) && attempt < MAX_DECISION_ATTEMPTS && !controller.signal.aborted) {
+            lastError = httpError;
+            options.onRequestLog?.({
+              status: "retry",
+              requestKind: "react_decision",
+              model: options.model,
+              attempt,
+              durationMs: Math.max(0, performance.now() - startedAt),
+              error: httpError.message.slice(0, 300)
+            });
+            await waitForBackoff(Number(options.transientRetryBackoffMs ?? TRANSIENT_RETRY_BACKOFF_MS), controller.signal);
+            continue;
+          }
+          throw httpError;
         }
         const payload = await response.json();
         try {
-          const candidate = parseJsonContent(contentFromPayload(payload));
+          const candidate = normalizeMinorActionShape(parseJsonContent(contentFromPayload(payload)));
           const validation = validateReactAction(candidate, { registry: registryLike });
           if (!validation.valid) {
             throw new TypeError(`react decision provider returned invalid action: ${validation.errors.join("; ")}`);
