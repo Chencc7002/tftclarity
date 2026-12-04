@@ -2020,7 +2020,7 @@ export class ReactLoop {
         continue;
       }
 
-      const action = applyNamedPerformanceItemScope(applyRequestBoundEquipmentScope(
+      let action = applyNamedPerformanceItemScope(applyRequestBoundEquipmentScope(
         applyRequestBoundCompositionOverview(
           applyRequestBoundTrendDirection(
             applyRequestBoundVideoScope(validation.value, request),
@@ -2164,6 +2164,20 @@ export class ReactLoop {
       }
 
       if (action.type === "finish") {
+        // Normalize direct_answer that cites validated current evidence into sufficient_evidence
+        // so it goes through strict grounded validation and repair instead of failing invalid_finish.
+        if (
+          action.reasonCode === "direct_answer"
+          && Array.isArray(action.evidenceIds)
+          && action.evidenceIds.length > 0
+          && action.evidenceIds.every((id) => {
+            const entry = ledger.get(id);
+            return Boolean(entry) && entry.temporalStatus !== "historical";
+          })
+        ) {
+          action = { ...action, reasonCode: "sufficient_evidence" };
+          state.warn("direct_answer_with_evidence_normalized");
+        }
         modelConclusion = {
           schemaVersion: "react-model-conclusion.v1",
           answer: action.answer,
@@ -2432,12 +2446,18 @@ export class ReactLoop {
               ?? buildGeneralEvidenceFallback(ledger);
             if (fallback) {
               sufficientFinishRepairCount += 1;
+              const currentEntries = ledger.snapshot().entries.filter((entry) => entry.temporalStatus !== "historical");
+              const onlyCatalogEvidence = currentEntries.length > 0
+                && currentEntries.every((entry) => entry.toolName === "entity_catalog_query");
+              const unknownEvidenceError = finishValidation.errors.some((err) => /unknown evidenceIds|statistic is not present/iu.test(String(err)));
               state.recordObservation({
                 type: "decision_rejected",
                 actionType: "finish",
                 reasonCode: action.reasonCode,
                 errors: finishValidation.errors,
-                repairInstruction: "修正最终回答，只保留被已引用 Evidence 逐项支持的统计数字与机制；不要补造、换算错误或沿用被拒绝的数字。"
+                repairInstruction: onlyCatalogEvidence && unknownEvidenceError
+                  ? "当前仅完成了 entity_catalog_query 实体解析，尚无出装、阵容或详情统计证据。请勿编造 evidenceId 或数据；请先调用对应的统计/详情工具（如 unit_builds、unit_details、comps_rankings 或 game_mechanics_tables）取得证据后再 finish。"
+                  : "修正最终回答，只保留被已引用 Evidence 逐项支持的统计数字与机制；不要补造、换算错误或沿用被拒绝的数字。"
               }, { progress: false });
               const canRepair = (
                 sufficientFinishRepairCount === 1

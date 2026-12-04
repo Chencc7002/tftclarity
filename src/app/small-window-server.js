@@ -3947,6 +3947,9 @@ export function createSmallWindowRuntime(options = {}) {
     reactCompositionCardScope: options.reactCompositionCardScope === true,
     reactCompositionCardsOwnPositioning: options.reactCompositionCardsOwnPositioning === true,
     reactOfficialItemEvidenceV1: options.reactOfficialItemEvidenceV1 === true,
+    reactDeadlineRecovery: options.reactDeadlineRecovery !== undefined
+      ? options.reactDeadlineRecovery === true
+      : !["0", "false", "off", "disabled"].includes(String(runtimeEnv.TFT_REACT_DEADLINE_RECOVERY ?? "on").trim().toLowerCase()),
     fetchMetaTftTables: options.fetchMetaTftTables ?? null,
     metaTftTablesFetch: options.metaTftTablesFetch ?? null,
     patchNumericSeriesGroundingMode,
@@ -6044,7 +6047,7 @@ function extractQueryDiagnostics(payload = {}, llmActivity = null) {
   return {
     route,
     status: payload.status ?? (payload.ok === false ? "error" : "ok"),
-    terminationReason: payload.terminationReason ?? null,
+    terminationReason: payload.terminationReason ?? payload.code ?? null,
     warnings,
     toolNames: [...new Set(toolNames)].slice(0, 10),
     unresolvedTerms: [...new Set(unresolvedTerms.filter(Boolean))].slice(0, 8),
@@ -9840,6 +9843,8 @@ async function handleReactChatRequestInternal(body, runtime, context = {}) {
     ...(runtime.reactNow ? { now: runtime.reactNow } : {})
   });
   const jevDecisionTrace = [];
+  let observedToolCalls = 0;
+  let observedEvidenceCount = 0;
   const onReactEvent = event => {
     if (event?.type === "decision" && jevDecisionTrace.length < 24) {
       jevDecisionTrace.push({
@@ -9847,6 +9852,10 @@ async function handleReactChatRequestInternal(body, runtime, context = {}) {
         tool: event.data?.tool ?? null,
         purposeCode: event.data?.purposeCode ?? null
       });
+    } else if (event?.type === "tool_result") {
+      observedToolCalls += 1;
+    } else if (event?.type === "evidence_added") {
+      observedEvidenceCount += 1;
     }
     context.onProgress?.(event);
   };
@@ -9860,8 +9869,8 @@ async function handleReactChatRequestInternal(body, runtime, context = {}) {
       // Outcome telemetry cannot change the user's result.
     }
   };
+  const startedAt = Date.now();
   try {
-    const startedAt = Date.now();
     const result = hydrateReactResultKnowledgeSignals(await agent.chat({
       ...request,
       bridgeContext,
@@ -9977,7 +9986,11 @@ async function handleReactChatRequestInternal(body, runtime, context = {}) {
       unavailableTools: handlerBundle.unavailableTools ?? [],
       ...(access ? { access } : {})
     };
-    if (payload.status !== "clarification_required" && (payload.answer || payload.status === "failed")) {
+    if (
+      payload.answer
+      || payload.status === "failed"
+      || (payload.status === "clarification_required" && payload.question)
+    ) {
       await persistQueryResponse(payload, runtime, {
         scope: context.visitor?.scope ?? "local",
         runId: result?.run?.runId ?? null,
@@ -10011,10 +10024,38 @@ async function handleReactChatRequestInternal(body, runtime, context = {}) {
     };
   } catch (error) {
     const access = await publicAccessStatus();
+    const errorCode = String(error?.code ?? "react_chat_failed");
+    const errorPayload = {
+      ok: false,
+      type: "react_chat_error",
+      status: errorCode === "run_cancelled" ? "cancelled" : "failed",
+      terminationReason: errorCode,
+      code: errorCode,
+      error: String(error?.publicMessage ?? error?.message ?? "ReAct chat failed").slice(0, 500),
+      run: error?.publicRun ?? null,
+      ...(access ? { access } : {})
+    };
+    try {
+      await persistQueryResponse(errorPayload, runtime, {
+        scope: context.visitor?.scope ?? "local",
+        runId: error?.publicRun?.runId ?? null,
+        conversationId: request.conversationId,
+        input: request.input,
+        seasonContextId: request.seasonContextId,
+        startedAt
+      });
+    } catch {
+      // Query telemetry persistence must never mask the primary error response.
+    }
     observeAgentSkillOutcome(runtime, selectedSkillShadow, normalizedRequest, null);
     recordJevOutcome({
-      status: "failed",
-      terminationReason: String(error?.code ?? "react_chat_failed")
+      status: errorPayload.status,
+      terminationReason: errorCode,
+      safetyMetrics: {
+        decisions: jevDecisionTrace.length,
+        actualToolCalls: observedToolCalls
+      },
+      evidence: Array.from({ length: observedEvidenceCount })
     });
     if (candidateControl) {
       emitAgentSkillControl(runtime, {
@@ -10024,7 +10065,7 @@ async function handleReactChatRequestInternal(body, runtime, context = {}) {
         skillId: candidateControl.skill.id,
         skillVersion: candidateControl.skillVersion,
         errorName: error?.name ?? "Error",
-        errorCode: String(error?.code ?? "react_chat_failed")
+        errorCode
       });
     }
     return {
@@ -10035,14 +10076,7 @@ async function handleReactChatRequestInternal(body, runtime, context = {}) {
           : error?.code === "llm_quota_exceeded"
             ? 429
             : ["run_cancelled", "run_timed_out"].includes(error?.code) ? 408 : 500,
-      payload: {
-        ok: false,
-        type: "react_chat_error",
-        code: String(error?.code ?? "react_chat_failed"),
-        error: String(error?.publicMessage ?? error?.message ?? "ReAct chat failed").slice(0, 500),
-        run: error?.publicRun ?? null,
-        ...(access ? { access } : {})
-      }
+      payload: errorPayload
     };
   }
 }
@@ -10909,8 +10943,9 @@ function linkedQuerySummary(event) {
   const answerPreview = String(
     response.answer?.text
     ?? response.answer?.generatedConclusion?.content?.summary
-    ?? (typeof response.answer === "string" ? response.answer : "")
+    ?? (typeof response.answer === "string" && response.answer.trim() ? response.answer : null)
     ?? response.question
+    ?? response.error
     ?? ""
   ).trim().slice(0, 320);
   const diagnostics = response.diagnostics ?? extractQueryDiagnostics(response, { model: event.llmModel ?? null });

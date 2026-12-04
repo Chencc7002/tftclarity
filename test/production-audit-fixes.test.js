@@ -14,6 +14,7 @@ import { queryEntityCatalog } from "../src/domain/tft/entity-catalog-query.js";
 import { validateFinishAction } from "../src/react/termination-policy.js";
 import { buildPartialEvidenceAnswer } from "../src/react/partial-evidence-answer.js";
 import { EvidenceLedger } from "../src/react/evidence-ledger.js";
+import { resolveRewardTableKey } from "../src/data/metatft-tables.js";
 import {
   createSmallWindowRuntime,
   handleReactChatRequest,
@@ -213,4 +214,125 @@ test("recordLlmUsageEvent inherits request-scoped seasonContextId when entry omi
   assert.equal(logged.length, 1);
   assert.equal(logged[0].seasonContextId, "set19-live");
   assert.equal(logged[0].status, "error");
+});
+
+test("finish with reasonCode=direct_answer citing current tool evidence normalizes to sufficient_evidence instead of invalid_finish", async () => {
+  let step = 0;
+  const runtime = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    reactToolHandlers: {
+      unit_details: async () => ({
+        status: "found",
+        entityType: "unit",
+        apiName: "DA_Smeech19",
+        displayName: "史密奇",
+        facts: {
+          unlock: {
+            levelRequired: 9,
+            summary: "达到9级且激活9个非单人羁绊即可解锁史密奇。"
+          }
+        },
+        source: { provider: "official_tft_catalog", updatedAt: new Date().toISOString() },
+        updatedAt: new Date().toISOString()
+      })
+    },
+    reactDecisionProvider: async (req) => {
+      step += 1;
+      if (step === 1) {
+        return {
+          schemaVersion: "react-action.v1",
+          type: "call_tool",
+          tool: "unit_details",
+          arguments: { apiName: "DA_Smeech19" },
+          purposeCode: "retrieve_entity_details"
+        };
+      }
+      const evidenceId = req.state.evidence[0]?.evidenceId;
+      return {
+        schemaVersion: "react-action.v1",
+        type: "finish",
+        reasonCode: "direct_answer",
+        evidenceIds: [evidenceId],
+        answer: "当前赛季解锁史密奇需要达到9级，并且激活9个非单人羁绊。"
+      };
+    }
+  });
+  const { statusCode, payload } = await handleReactChatRequest({
+    input: "怎么快速解锁史密奇",
+    seasonContextId: "set19-live",
+    locale: "zh-CN"
+  }, runtime);
+  assert.equal(statusCode, 200);
+  assert.equal(payload.status, "completed_with_warning");
+  assert.equal(payload.terminationReason, "completed");
+  assert.ok(payload.warnings.includes("direct_answer_with_evidence_normalized"));
+  assert.match(payload.answer, /9级/);
+});
+
+test("ReAct clarification_required and react_chat_error both persist to query_events with diagnostics", async () => {
+  const persisted = [];
+  const cacheStore = new MemoryCacheStore();
+  const origAdd = cacheStore.addQueryEvent.bind(cacheStore);
+  cacheStore.addQueryEvent = async (event) => {
+    persisted.push(structuredClone(event));
+    return origAdd(event);
+  };
+
+  const askRuntime = createSmallWindowRuntime({
+    cacheStore,
+    reactDecisionProvider: async () => ({
+      schemaVersion: "react-action.v1",
+      type: "ask_user",
+      question: "你想看哪套具体阵容？",
+      missingFields: ["composition"],
+      reasonCode: "ambiguous_entity"
+    })
+  });
+  const askRes = await handleReactChatRequest({
+    input: "那个阵容怎么玩",
+    seasonContextId: "set19-live"
+  }, askRuntime);
+  assert.equal(askRes.statusCode, 200);
+  assert.equal(askRes.payload.status, "clarification_required");
+  assert.equal(persisted.length, 1);
+  assert.equal(persisted[0].response.diagnostics.status, "clarification_required");
+  assert.equal(persisted[0].response.diagnostics.terminationReason, "ask_user");
+
+  const quotaRuntime = createSmallWindowRuntime({
+    cacheStore,
+    reactDecisionProvider: async () => {
+      throw Object.assign(new Error("daily quota reached"), { code: "llm_quota_exceeded" });
+    }
+  });
+  const errRes = await handleReactChatRequest({
+    input: "高能流行阵容推荐",
+    seasonContextId: "set19-live"
+  }, quotaRuntime);
+  assert.equal(errRes.statusCode, 429);
+  assert.equal(errRes.payload.type, "react_chat_error");
+  assert.equal(persisted.length, 2);
+  assert.equal(persisted[1].resultType, "react_chat_error");
+  assert.equal(persisted[1].response.diagnostics.terminationReason, "llm_quota_exceeded");
+});
+
+test("createSmallWindowRuntime enables reactDeadlineRecovery by default and allows opt-out", () => {
+  const enabledRuntime = createSmallWindowRuntime({ cacheStore: new MemoryCacheStore() });
+  assert.equal(enabledRuntime.reactDeadlineRecovery, true);
+  const disabledByOption = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    reactDeadlineRecovery: false
+  });
+  assert.equal(disabledByOption.reactDeadlineRecovery, false);
+  const disabledByEnv = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    env: { TFT_REACT_DEADLINE_RECOVERY: "off" }
+  });
+  assert.equal(disabledByEnv.reactDeadlineRecovery, false);
+});
+
+test("resolveRewardTableKey maps Miss Fortune / 女枪 / DA_MissFortune19 aliases to eight_bit", () => {
+  const available = ["true_damage", "eight_bit", "hyperpop"];
+  for (const raw of ["女枪", "女枪奖励表", "厄运小姐", "DA_MissFortune19", "missfortune", "8bit"]) {
+    assert.equal(resolveRewardTableKey(raw, available), "eight_bit", `failed for ${raw}`);
+  }
 });

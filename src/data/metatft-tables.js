@@ -128,7 +128,12 @@ const TABLE_METADATA = Object.freeze({
     counterZh: "高分",
     counterEn: "Score",
     kind: "trait_cashout",
-    aliases: ["8比特", "8比特音乐", "8bit", "eightbit", "eight_bit", "厄运小姐", "女枪", "高分奖励", "8比特奖励"]
+    aliases: [
+      "8比特", "8比特音乐", "8bit", "eightbit", "eight_bit",
+      "厄运小姐", "女枪", "厄运小姐奖励", "女枪奖励",
+      "missfortune", "miss_fortune", "mf", "da_missfortune19",
+      "高分奖励", "8比特奖励"
+    ]
   },
   hyperpop: {
     zhName: "高能流行奖励表",

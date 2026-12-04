@@ -223,8 +223,8 @@ function gameMechanicsTablesGuidance(toolCatalog = []) {
   if (!toolCatalog.some(tool => tool.name === "game_mechanics_tables")) return [];
   return [{ role: "system", content: [
     "When game_mechanics_tables is available, use it for TFT rules, probability tables, and trait/mechanic reward tables in the active season instead of guessing or relying on memory:",
-    "- Trait cashout/reward tables (羁绊奖励表/收菜表, e.g. 真实伤害/8比特音乐/高能流行/合奏/离子火花/独立音乐人/崔斯特/棱彩巡演/出土宝藏/金蛋/节拍掉落/作弊码/羁绊阶梯/魔女/德莱文悬赏): call game_mechanics_tables with category='trait_rewards' and tableKey (Chinese or English name), plus optional tier when the user asks about a specific threshold or tier (e.g. 500层/第8档). Omit tableKey if the user asks which reward tables exist.",
-    "- Shop odds by level (刷牌概率/D牌概率): category='shop_odds' (optional level).",
+    "- Trait cashout/reward tables (羁绊奖励表/收菜表, e.g. 真实伤害/8比特音乐[含女枪·厄运小姐奖励表]/高能流行/合奏/离子火花/独立音乐人[萨勒芬妮]/崔斯特/棱彩巡演/出土宝藏/金蛋/节拍掉落/作弊码/羁绊阶梯/魔女/德莱文悬赏): call game_mechanics_tables with category='trait_rewards' and tableKey (Chinese or English name; for 女枪/厄运小姐奖励表 use tableKey='8比特'), plus optional tier when the user asks about a specific threshold or tier (e.g. 500层/第8档). Omit tableKey if the user asks which reward tables exist.",
+    "- Shop odds & rolling tempo (刷牌概率/D牌概率/刷牌节奏/D牌节奏/搜牌时机): category='shop_odds' (optional level), optionally paired with category='level_xp' for leveling XP & streak economy.",
     "- Bag/pool sizes (卡池张数/每费几张): category='pool_sizes'.",
     "- Leveling XP & streak income (升级经验/连胜连败经济): category='level_xp'.",
     "- Augment tier odds (海克斯银金彩概率/三彩局概率): category='augment_odds'.",
@@ -378,18 +378,38 @@ function clarificationAndCompMentionGuidance(question, messages = [], seasonCont
     message?.role === "assistant"
     && /(?:请确认|可能指|有多个可能|是否指|是否是这个|please confirm)/iu.test(String(message.content ?? ""))
   ));
+  const questionText = String(question ?? "").trim();
   const combined = [question, ...recentMessages.map((message) => message?.content)]
     .map((value) => String(value ?? ""))
     .join("\n");
   const looksLikeTraitUnitComp = /[\p{Script=Han}]{2,6}[\s·•]+[\p{Script=Han}]{1,6}/u.test(combined);
   const asksUnlock = /(?:解锁|怎么解锁|如何解锁|解锁条件|unlock)/iu.test(combined);
-  if (!hasPriorClarification && !looksLikeTraitUnitComp && !asksUnlock) return [];
+  const asksBroadCompList = /(?:强势阵容|热门阵容|上分阵容|吃鸡阵容|物理.*(?:主c|阵容)|法系.*(?:主c|阵容)|(?:ad|ap).*(?:comp|阵容)|meta\s*comps?)/iu.test(questionText);
+  const asksUnitEquipment = /(?:神装|出装|配装|三件套|带什么装|装备推荐|best\s*items|bis)/iu.test(questionText);
+  const looksLikeBareFragment = !hasPriorClarification
+    && recentMessages.length <= 1
+    && questionText.length > 0
+    && questionText.length <= 4
+    && /^(?:是|是的|好|好的|对|相关|相关的|是\d+|你是.+|金铲铲.*)$/u.test(questionText);
+  if (!hasPriorClarification && !looksLikeTraitUnitComp && !asksUnlock && !asksBroadCompList && !asksUnitEquipment && !looksLikeBareFragment) {
+    return [];
+  }
   const lines = [];
   if (seasonContextId) {
     lines.push(`The active TFT season/set is strictly locked by the server to ${seasonContextId}. Never ask the user which season, set, or version they mean, even for champions that appeared in multiple TFT sets.`);
   }
   if (asksUnlock) {
-    lines.push("For champion unlock condition questions (e.g. 如何解锁娑娜), immediately resolve the champion via entity_catalog_query and call unit_details. Answer directly from facts.unlock (including levelRequired and summary/conditions). If facts.unlock is null/absent, state clearly that this champion has no special unlock condition in the active season's official catalog.");
+    lines.push("For champion unlock condition questions (e.g. 如何解锁娑娜/怎么快速解锁史密奇), immediately resolve the champion via entity_catalog_query and call unit_details. Finish with reasonCode='sufficient_evidence' citing the unit_details evidenceId, and state facts.unlock (including levelRequired and summary/conditions). Never use reasonCode='direct_answer' when citing tool evidence. If facts.unlock is null/absent, state clearly that this champion has no special unlock condition in the active season's official catalog.");
+    lines.push("When the user asks for compositions to unlock a champion or fast-unlock compositions (e.g. 给我快速解锁的阵容), also call comps_rankings (with mention or unfiltered) so you can recommend matching active compositions backed by current evidence.");
+  }
+  if (asksBroadCompList) {
+    lines.push("For broad composition recommendation queries (such as 强势阵容, 物理伤害作为主c的阵容, 吃鸡阵容), immediately call comps_rankings({}) on step 1 and summarize matching current compositions from the returned evidence rather than asking unnecessary clarifying questions or returning insufficient_evidence without calling tools.");
+  }
+  if (asksUnitEquipment) {
+    lines.push("For single-champion equipment/BiS queries (such as 琴女的神装是什么), after resolving the champion with entity_catalog_query you MUST call unit_builds before finishing. Never stop after entity_catalog_query alone and never fabricate evidenceIds or build statistics.");
+  }
+  if (looksLikeBareFragment) {
+    lines.push("If this standalone short message has no pending clarification context and no clear TFT query (e.g. 是 / 相关的 / 闲聊), immediately respond in 1 step with either a brief polite direct_answer (evidenceIds=[]) or one concise ask_user prompt; do not loop with empty tool calls.");
   }
   if (hasPriorClarification || looksLikeTraitUnitComp) {
     lines.push("Never pass a Trait + Champion composition name (such as 古典乐 锤石) into entity_catalog_query(entityType='unit'); use comps_rankings(mention='...') for composition queries, or pass only the champion name (such as 锤石) when querying a single unit.");
