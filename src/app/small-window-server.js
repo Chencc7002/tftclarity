@@ -12177,8 +12177,8 @@ export function createSmallWindowHandler(options = {}) {
   return async function smallWindowHandler(req, res) {
     // Absorb socket-level disconnect errors (ECONNRESET / EPIPE / aborted) so an unclean
     // client hangup after body parsing never crashes the Node HTTP process.
-    req.on("error", () => {});
-    res.on("error", () => {});
+    req.on?.("error", () => {});
+    res.on?.("error", () => {});
     const url = new URL(req.url, `http://${req.headers.host ?? "localhost"}`);
     applySecurityHeaders(res);
     const publicVisitor = accessService.config.enabled && !hasValidAdminToken(req, runtime);
@@ -12332,10 +12332,10 @@ export function createSmallWindowHandler(options = {}) {
             controller.abort(Object.assign(new Error("HTTP client disconnected"), { code: "run_cancelled" }));
           }
         };
-        req.once("aborted", abortRequest);
-        req.once("error", abortRequest);
-        res.once("error", abortRequest);
-        res.once("close", () => {
+        req.once?.("aborted", abortRequest);
+        req.once?.("error", abortRequest);
+        res.once?.("error", abortRequest);
+        res.once?.("close", () => {
           if (!res.writableEnded) abortRequest();
         });
         const { statusCode, payload } = await handleRecommendRequest(body, runtime, {
@@ -12382,10 +12382,10 @@ export function createSmallWindowHandler(options = {}) {
             }
           }, 55_000);
           hardStreamTimer.unref?.();
-          req.once("aborted", abortRequest);
-          req.once("error", abortRequest);
-          res.once("error", abortRequest);
-          res.once("close", () => {
+          req.once?.("aborted", abortRequest);
+          req.once?.("error", abortRequest);
+          res.once?.("error", abortRequest);
+          res.once?.("close", () => {
             if (!res.writableEnded) abortRequest();
           });
           try {
@@ -12419,10 +12419,10 @@ export function createSmallWindowHandler(options = {}) {
             }
           }, hardDeadlineMs);
           hardStreamTimer.unref?.();
-          req.once("aborted", abortRequest);
-          req.once("error", abortRequest);
-          res.once("error", abortRequest);
-          res.once("close", () => {
+          req.once?.("aborted", abortRequest);
+          req.once?.("error", abortRequest);
+          res.once?.("error", abortRequest);
+          res.once?.("close", () => {
             if (!res.writableEnded) abortRequest();
           });
           try {
