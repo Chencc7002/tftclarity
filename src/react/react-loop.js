@@ -321,13 +321,24 @@ function applyRequestBoundEquipmentScope(action, request = {}) {
   };
 }
 
-function unnecessaryEquipmentClarificationErrors(action, request = {}) {
+function unnecessaryEquipmentClarificationErrors(action, request = {}, ledger = null) {
   if (action?.type !== "ask_user") return [];
   const userText = equipmentScopeUserText(request);
   // Named comparisons, owned-item completion, and item-identity encyclopedia lookups can legitimately ask for clarification.
   if (/对比|比较|二选一|哪两个|已有|已经有|compare|versus|\bvs\b/iu.test(userText)) return [];
   if (/(?:叫什么|叫甚麼|叫啥|是什么装备|什么效果|怎么合成|原名|全称|图鉴|圖鑑|武器图|武器圖)/u.test(userText)) return [];
   if ((action.missingFields ?? []).some((field) => ["unit", "unitName", "champion", "hero"].includes(field))) return [];
+  if (/(?:哪个|哪位|什么)\s*(?:英雄|弈子|棋子|角色)/u.test(String(action.question ?? ""))) return [];
+  if (ledger) {
+    const entries = ledger.snapshot?.()?.entries ?? [];
+    const hasUnresolvedUnit = entries.some((entry) => (
+      entry?.temporalStatus !== "historical"
+      && entry?.toolName === "entity_catalog_query"
+      && entry?.value?.entityType === "unit"
+      && (entry?.value?.resolution?.requests ?? []).some((req) => ["not_found", "ambiguous"].includes(req?.status))
+    ));
+    if (hasUnresolvedUnit) return [];
+  }
   const categoryRankingRequest = (
     requestedEquipmentCategoryScope(userText)?.itemCategories.some((category) => category !== "ordinary_completed")
     || /(?:我想查的是|我想看|查看|查询|返回|给出|列出)?\s*单(?:件)?装备(?:数据|排行榜|排行|排名)\s*[，,。.!！]?$/u.test(userText)
@@ -2044,13 +2055,13 @@ export class ReactLoop {
         });
       }
 
-      const equipmentClarificationErrors = unnecessaryEquipmentClarificationErrors(action, request);
+      const equipmentClarificationErrors = unnecessaryEquipmentClarificationErrors(action, request, ledger);
       if (equipmentClarificationErrors.length) {
         state.recordObservation({
           type: "decision_rejected",
           actionType: "ask_user",
           errors: equipmentClarificationErrors,
-          repairInstruction: "This is a category-wide single-item ranking. Only 神器 is the artifact category token; in 奥恩神器, 神器 supplies that category while 奥恩 alone remains the champion Ornn. Do not ask for one item name and do not set performanceItem. Keep the champion from user conversation context and resolve it through entity_catalog_query, then call unit_builds with the requested category scope. Ask only if the champion itself is missing or ambiguous."
+          repairInstruction: "This is a category-wide single-item ranking (such as 神器 / artifact or 光明装备 / radiant). Only 神器 is the artifact category token; in 奥恩神器, 神器 supplies that category while 奥恩 alone remains the champion Ornn, and 光明装备 selects the radiant category. Do not ask for one item name and do not set performanceItem. Keep the champion from user conversation context and resolve it through entity_catalog_query; if the champion is not in the active season catalog, specify missingFields=['unit'] and state clearly that the champion is absent in this season. Otherwise call unit_builds with the requested category scope."
         }, { progress: false });
         emit("decision_rejected", {
           iteration: state.decisions.length,

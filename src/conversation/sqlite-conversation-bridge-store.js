@@ -664,10 +664,41 @@ export class SQLiteConversationBridgeStore {
     `), [scopeKey, conversationId]);
   }
 
+  _pruneGlobalExpiredIfDue() {
+    const nowMs = this.now();
+    if (this._lastGlobalSweepAt && nowMs - this._lastGlobalSweepAt < 30 * 60 * 1000) return;
+    this._lastGlobalSweepAt = nowMs;
+    const nowIso = new Date(nowMs).toISOString();
+    const sevenDaysAgo = new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const fourteenDaysAgo = new Date(nowMs - 14 * 24 * 60 * 60 * 1000).toISOString();
+    run(this.database.prepare(`
+      DELETE FROM quick_tool_turn_records WHERE recorded_at <= ?
+    `), [sevenDaysAgo]);
+    run(this.database.prepare(`
+      DELETE FROM quick_tool_evidence_snapshots WHERE expires_at <= ?
+    `), [nowIso]);
+    run(this.database.prepare(`
+      DELETE FROM quick_tool_request_reservations WHERE updated_at <= ?
+    `), [sevenDaysAgo]);
+    run(this.database.prepare(`
+      DELETE FROM quick_tool_bridge_states
+      WHERE updated_at <= ?
+        AND pending_clarification_json IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM quick_tool_turn_records record
+          WHERE record.scope_key = quick_tool_bridge_states.scope_key
+            AND record.conversation_id = quick_tool_bridge_states.conversation_id
+        )
+    `), [fourteenDaysAgo]);
+  }
+
   async load(input = {}) {
     const scopeKey = String(input.scopeKey);
     const conversationId = String(input.conversationId);
-    this._transaction(() => this._prune(scopeKey, conversationId));
+    this._transaction(() => {
+      this._prune(scopeKey, conversationId);
+      this._pruneGlobalExpiredIfDue();
+    });
     const state = this._state(scopeKey, conversationId);
     if (!state) return {
       schemaVersion: QUICK_TOOL_BRIDGE_STATE_SCHEMA_VERSION,

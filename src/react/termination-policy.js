@@ -238,11 +238,23 @@ function roundedNumericClaimIsSupported(token, entries) {
   const scale = percent ? 100 : 1;
   const target = claimed / scale;
   const tolerance = (0.5 * (10 ** -decimals) / scale) + Number.EPSILON;
+  const directPercentTolerance = (0.5 * (10 ** -decimals)) + Number.EPSILON;
   const values = entries.flatMap((entry) => numericEvidenceValues(entry.value));
   return values.some((value) => (
-    (!percent || (value >= 0 && value <= 1))
-    && Math.abs(value - target) <= tolerance
+    ((!percent || (value >= 0 && value <= 1)) && Math.abs(value - target) <= tolerance)
+    || (percent && value > 1 && value <= 100 && Math.abs(value - claimed) <= directPercentTolerance)
   ));
+}
+
+function isContextualSeasonPatchVersionToken(token, answer, seasonContextId) {
+  if (!token || token.endsWith("%")) return false;
+  const seasonMatch = /^set(\d{2})-/iu.exec(String(seasonContextId ?? "").trim());
+  if (!seasonMatch) return false;
+  const major = seasonMatch[1];
+  if (!new RegExp(`^${major}\\.\\d{1,2}$`, "u").test(token)) return false;
+  const escaped = token.replace(".", "\\.");
+  const text = String(answer ?? "");
+  return new RegExp(`(?:patch|set|版本|赛季|补丁|热补丁)\\s*${escaped}|${escaped}[a-z]?\\s*(?:版本|赛季|补丁|热补丁|后)`, "iu").test(text);
 }
 
 function isCompositionTrendEvidence(entry) {
@@ -650,6 +662,7 @@ export function validateFinishAction(action, ledger, options = {}) {
         !sourceText.includes(token)
         && !sourceText.includes(normalized)
         && !numericClaimIsSupported(token, entries)
+        && !isContextualSeasonPatchVersionToken(token, action.answer, options.seasonContextId)
       ) {
         errors.push(`answer statistic is not present in cited evidence: ${token}`);
       }

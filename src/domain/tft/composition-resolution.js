@@ -30,6 +30,49 @@ function traitRecord(catalog, trait = {}) {
     ?? null;
 }
 
+function isMatchableEntityAlias(alias) {
+  if (!alias || alias.length < 2) return false;
+  if (/^(?:tft\d*|da|cluster)/iu.test(alias)) return false;
+  return true;
+}
+
+function multiEntityIntersectionScore(comp, catalog, query) {
+  if (!query || query.length < 3) return null;
+  const coreUnitSet = new Set((comp.coreBuilds ?? []).map((b) => b.unitApiName).filter(Boolean));
+  const compNameCompact = compactIdentity(comp.name);
+  let matchedUnits = 0;
+  let matchedCoreUnits = 0;
+  for (const unit of comp.units ?? []) {
+    const unitAliases = values(unitRecord(catalog, unit.apiName), [unit.name]).filter(isMatchableEntityAlias);
+    if (unitAliases.some((alias) => query.includes(alias))) {
+      matchedUnits += 1;
+      if (coreUnitSet.has(unit.apiName) || unitAliases.some((alias) => compNameCompact.includes(alias))) {
+        matchedCoreUnits += 1;
+      }
+    }
+  }
+  let matchedTraits = 0;
+  let tierBonus = 0;
+  for (const trait of comp.traits ?? []) {
+    const traitAliases = values(traitRecord(catalog, trait), [trait.name]).filter(isMatchableEntityAlias);
+    const hitAlias = traitAliases.find((alias) => query.includes(alias));
+    if (hitAlias) {
+      matchedTraits += 1;
+      const tierMatch = new RegExp(`(\\d{1,2})${hitAlias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "u").exec(query);
+      if (tierMatch && Number(trait.tier ?? 0) >= Number(tierMatch[1])) {
+        tierBonus = 2;
+      }
+    }
+  }
+  const totalMatched = matchedUnits + matchedTraits;
+  if (totalMatched < 2 && !(matchedTraits === 1 && tierBonus > 0)) return null;
+  const rawScore = 72 + (matchedUnits * 8) + (matchedTraits * 6) + Math.min(4, matchedCoreUnits) + tierBonus;
+  return {
+    score: Math.min(98, rawScore),
+    matchedBy: "multi_entity_intersection"
+  };
+}
+
 function matchScore(comp, catalog, query) {
   const identity = [...new Set([compact(comp.compId), compactIdentity(comp.name)].filter(Boolean))];
   const memberAliases = (comp.units ?? []).flatMap((unit) => (
@@ -42,6 +85,8 @@ function matchScore(comp, catalog, query) {
   if (identity.some((alias) => alias.includes(query) || query.includes(alias))) {
     return { score: 90, matchedBy: "composition_identity_partial" };
   }
+  const intersection = multiEntityIntersectionScore(comp, catalog, query);
+  if (intersection) return intersection;
   if (memberAliases.includes(query)) return { score: 70, matchedBy: "member_alias" };
   if (traitAliases.includes(query)) return { score: 65, matchedBy: "trait_alias" };
   if (memberAliases.some((alias) => alias.includes(query) || query.includes(alias))) {

@@ -173,8 +173,8 @@ export function createTftToolHandlers(dependencies = {}) {
   const handlers = Object.fromEntries(functionEntries(dependencies.handlers));
 
   handlers.patch_facts ??= (input = {}) => {
-    if (input.patch !== undefined && !/^[0-9]{1,2}\.[0-9]{1,2}$/u.test(String(input.patch))) {
-      throw new TypeError("Invalid input for patch_facts: patch must use the N.N format");
+    if (input.patch !== undefined && !/^[0-9]{1,2}\.[0-9]{1,2}[a-z]?$/iu.test(String(input.patch))) {
+      throw new TypeError("Invalid input for patch_facts: patch must use the N.N or N.Na format");
     }
     if (input.locale !== undefined && !["zh-CN", "en-US"].includes(String(input.locale))) {
       throw new TypeError("Invalid input for patch_facts: locale must be zh-CN or en-US");

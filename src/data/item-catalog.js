@@ -192,19 +192,31 @@ function deriveEmblemAlias(apiName) {
   };
 }
 
+function shortTraitEmblemStems(traitName) {
+  const stems = [traitName];
+  if (traitName === "真实伤害") stems.push("真伤");
+  if (traitName === "心之钢") stems.push("心钢");
+  if (traitName === "独立音乐人") stems.push("独立");
+  const stripped = traitName.replace(/(?:乐队|音乐|流行|摇滚)$/u, "");
+  if (stripped && stripped !== traitName && stripped.length >= 2) {
+    stems.push(stripped);
+  }
+  return [...new Set(stems)];
+}
+
 function deriveSet18DaEmblemAlias(apiName, localizedName) {
-  if (!/^DA_18_Emblem/i.test(String(apiName ?? ""))) return null;
+  if (!/^(?:DA_(?:\d+_)?.*Emblem|TFT\d*_Item_.*Emblem)/i.test(String(apiName ?? ""))) return null;
   const emblemName = String(localizedName ?? "").trim();
   if (!emblemName.endsWith("纹章")) return null;
 
   const traitName = emblemName.slice(0, -"纹章".length);
   if (!traitName) return null;
+  const stems = shortTraitEmblemStems(traitName);
   return {
     shortName: emblemName,
     aliases: [
       emblemName,
-      `${traitName}转`,
-      `${traitName}转职`,
+      ...stems.flatMap((stem) => [`${stem}转`, `${stem}转职`]),
       `${traitName}徽章`,
       apiToken(apiName)
     ],

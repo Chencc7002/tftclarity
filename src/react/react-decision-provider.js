@@ -457,14 +457,32 @@ function clarificationAndCompMentionGuidance(question, messages = [], seasonCont
     .join("\n");
   const looksLikeTraitUnitComp = /[\p{Script=Han}]{2,6}[\s·•]+[\p{Script=Han}]{1,6}/u.test(combined);
   const asksUnlock = /(?:解锁|怎么解锁|如何解锁|解锁条件|unlock)/iu.test(combined);
-  const asksBroadCompList = /(?:强势阵容|热门阵容|上分阵容|吃鸡阵容|物理.*(?:主c|阵容)|法系.*(?:主c|阵容)|(?:ad|ap).*(?:comp|阵容)|meta\s*comps?)/iu.test(questionText);
+  const asksBroadCompList = /(?:强势阵容|热门阵容|上分阵容|吃鸡阵容|强度排名|版本强度|物理.*(?:主c|阵容)|法系.*(?:主c|阵容)|(?:ad|ap).*(?:comp|阵容)|meta\s*comps?|best\s*comps?)/iu.test(questionText);
+  const asksFastLevelComp = /(?:(?:^|[^\d])(?:84|95)(?:[^\d]|$)|八四|九五)/u.test(questionText);
+  const asksUnitStrength = /(?:真实强度|强度如何|强度怎么样|强不强|厉害吗|超模|t几|梯队)/iu.test(questionText);
+  const asksMultiCompComparison = /(?:哪套.*(?:最强|厉害|好玩|上分)|阵容排名|有哪些阵容|什么阵容能玩|主要输出的阵容)/u.test(questionText);
+  const asksPatchMetaChange = String(seasonContextId ?? "").startsWith("set19-")
+    && /(?:\b19\.\d{1,2}[a-z]?\b|版本环境.*变化)/iu.test(questionText);
+  const mentionsCommonNickname = /(?:天使|猴子|牛头|豹女|吸血鬼|男枪|女枪|琴女|狐狸|阿璃|兔子|炸弹人|卡牌|瞎子|风男|猫咪|蚂蚱|老黑|死歌|寒冰|大树|飞机|龙王|武器|剑魔|法穿棒|三项|五杀转|真伤转|心钢转)/u.test(questionText);
   const asksUnitEquipment = /(?:神装|出装|配装|三件套|带什么装|装备推荐|best\s*items|bis)/iu.test(questionText);
   const looksLikeBareFragment = !hasPriorClarification
     && recentMessages.length <= 1
     && questionText.length > 0
     && questionText.length <= 4
-    && /^(?:是|是的|好|好的|对|相关|相关的|是\d+|你是.+|金铲铲.*)$/u.test(questionText);
-  if (!hasPriorClarification && !looksLikeTraitUnitComp && !asksUnlock && !asksBroadCompList && !asksUnitEquipment && !looksLikeBareFragment) {
+    && /^(?:是|是的|好|好的|对|相关|相关的|是\d+|你是.+|傻逼|云顶|金铲铲.*)$/u.test(questionText);
+  if (
+    !hasPriorClarification
+    && !looksLikeTraitUnitComp
+    && !asksUnlock
+    && !asksBroadCompList
+    && !asksFastLevelComp
+    && !asksUnitStrength
+    && !asksMultiCompComparison
+    && !asksPatchMetaChange
+    && !mentionsCommonNickname
+    && !asksUnitEquipment
+    && !looksLikeBareFragment
+  ) {
     return [];
   }
   const lines = [];
@@ -475,8 +493,23 @@ function clarificationAndCompMentionGuidance(question, messages = [], seasonCont
     lines.push("For champion unlock condition questions (e.g. 如何解锁娑娜/怎么快速解锁史密奇), immediately resolve the champion via entity_catalog_query and call unit_details. Finish with reasonCode='sufficient_evidence' citing the unit_details evidenceId, and state facts.unlock (including levelRequired and summary/conditions). Never use reasonCode='direct_answer' when citing tool evidence. If facts.unlock is null/absent, state clearly that this champion has no special unlock condition in the active season's official catalog.");
     lines.push("When the user asks for compositions to unlock a champion or fast-unlock compositions (e.g. 给我快速解锁的阵容), also call comps_rankings (with mention or unfiltered) so you can recommend matching active compositions backed by current evidence.");
   }
+  if (asksFastLevelComp) {
+    lines.push("In TFT strategy terminology, 84 / 八四阵容 means fast-level-8 4-cost carry compositions and 95 / 九五阵容 means fast-level-9 5-cost legendary compositions (they are level+cost archetypes, NOT literal composition names). Call comps_rankings({}) without mention='84阵容' and recommend strong current 4-cost (for 84) or 5-cost (for 95) compositions from the returned evidence.");
+  }
   if (asksBroadCompList) {
-    lines.push("For broad composition recommendation queries (such as 强势阵容, 物理伤害作为主c的阵容, 吃鸡阵容), immediately call comps_rankings({}) on step 1 and summarize matching current compositions from the returned evidence rather than asking unnecessary clarifying questions or returning insufficient_evidence without calling tools.");
+    lines.push("For broad composition recommendation queries (such as 强势阵容, 当前版本的强度排名, best comp right now, 物理伤害作为主c的阵容), immediately call comps_rankings({}) on step 1 and summarize matching current compositions from the returned evidence rather than asking unnecessary clarifying questions or returning insufficient_evidence without calling tools.");
+  }
+  if (asksUnitStrength) {
+    lines.push("For single-champion strength evaluation queries (such as 阿狸的真实强度), resolve the champion with entity_catalog_query first, then call BOTH comps_rankings(unit=<resolved champion>) and unit_builds so your answer covers both the champion's meta composition placement/tier and core build performance.");
+  }
+  if (asksMultiCompComparison) {
+    lines.push("When the user asks to rank, list, or compare which composition is strongest for a champion or trait (such as 薇恩阵容哪套最强 or 以辛德拉作为主要输出的阵容排名) and comps_rankings returns multiple candidate compositions (status='ambiguous' or 'unfiltered'), directly compare and summarize the returned candidate compositions and their stats with reasonCode='sufficient_evidence' instead of asking the user to pick one composition first.");
+  }
+  if (asksPatchMetaChange) {
+    lines.push("For patch or meta-shift questions (such as 19.1c后版本环境发生了什么变化): call patch_facts first if patch notes are requested; if patch_facts returns status='not_found' for a current sub-patch, do NOT loop on semantic_search — immediately call comps_trends({}) and/or comps_rankings({}) to summarize current live meta trends and note transparently that line-by-line patch notes for that sub-patch are not indexed yet.");
+  }
+  if (mentionsCommonNickname) {
+    lines.push("Always call entity_catalog_query first to resolve Chinese champion/item nicknames (such as 天使, 牛头, 豹女, 阿璃, 法穿棒, 三项, 五杀转) against the active PC TFT catalog before considering ask_user; never mention Golden Spatula (金铲铲之战) unless the user explicitly asked about 金铲铲.");
   }
   if (asksUnitEquipment) {
     lines.push("For single-champion equipment/BiS queries (such as 琴女的神装是什么), after resolving the champion with entity_catalog_query you MUST call unit_builds before finishing. Never stop after entity_catalog_query alone and never fabricate evidenceIds or build statistics.");

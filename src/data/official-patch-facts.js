@@ -18,14 +18,16 @@ function summaryFor(revisions) {
 }
 
 export function getOfficialPatchFacts(options = {}) {
-  const patch = getOfficialPatchEvidence(options.patch);
+  const rawPatch = String(options.patch ?? "").trim();
+  const basePatch = rawPatch.replace(/[a-z]$/iu, "");
+  const patch = getOfficialPatchEvidence(rawPatch) ?? getOfficialPatchEvidence(basePatch);
   const locale = normalizeLocale(options.locale);
   if (!patch) {
     return {
       schemaVersion: OFFICIAL_PATCH_FACTS_SCHEMA_VERSION,
       type: "patch_facts",
       status: "not_found",
-      patch: String(options.patch ?? ""),
+      patch: rawPatch || basePatch,
       locale,
       numericOnly: true,
       publishedAt: null,

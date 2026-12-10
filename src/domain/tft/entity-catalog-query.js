@@ -52,6 +52,13 @@ function derivedEmblemAliases(record, entityType) {
     const stem = match[1].trim();
     if (!stem) continue;
     derived.push(`${stem}转`, `${stem}转职`);
+    if (stem === "真实伤害") derived.push("真伤转", "真伤转职");
+    if (stem === "心之钢") derived.push("心钢转", "心钢转职");
+    if (stem === "独立音乐人") derived.push("独立转", "独立转职");
+    const shortStem = stem.replace(/(?:乐队|音乐|流行|摇滚)$/u, "");
+    if (shortStem && shortStem !== stem && shortStem.length >= 2) {
+      derived.push(`${shortStem}转`, `${shortStem}转职`);
+    }
   }
   return derived;
 }

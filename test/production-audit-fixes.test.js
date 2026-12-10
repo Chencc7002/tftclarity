@@ -17,6 +17,9 @@ import { EvidenceLedger } from "../src/react/evidence-ledger.js";
 import { resolveRewardTableKey } from "../src/data/metatft-tables.js";
 import { compactEvidenceValueForModel } from "../src/react/compact-evidence-for-model.js";
 import { createReactDecisionProvider } from "../src/react/react-decision-provider.js";
+import { resolveCompositionMention } from "../src/domain/tft/composition-resolution.js";
+import { buildUnitCatalogFromCompsData } from "../src/data/domain-catalog.js";
+import { createTftToolHandlers } from "../src/domain/tft/tool-handler-factory.js";
 import {
   createSmallWindowRuntime,
   handleReactChatRequest,
@@ -452,4 +455,152 @@ test("createReactDecisionProvider normalizes minor action slips without burning 
   assert.equal(result.action.tool, "comps_rankings");
   assert.deepEqual(result.action.arguments, {});
   assert.equal(result.action.purposeCode, "other");
+});
+
+test("multi-entity composition matching + Set 19 champion nicknames resolve 阿罗拉牛头 uniquely over single-member higher-games comp", () => {
+  const generatedUnits = buildUnitCatalogFromCompsData({
+    compOptions: [{
+      units_list: ["DA_Aurora19", "DA_Alistar19", "DA_Jinx19", "DA_Ahri19", "DA_Nidalee19", "DA_RenataGlasc19"]
+    }]
+  }, { includeSeeds: false });
+  const catalog = createCatalog({ units: generatedUnits, traits: [], items: [] });
+
+  assert.ok(catalog.unitByApiName.get("DA_Alistar19").aliases.includes("牛头"));
+  assert.ok(catalog.unitByApiName.get("DA_Nidalee19").aliases.includes("豹女"));
+  assert.ok(catalog.unitByApiName.get("DA_Ahri19").aliases.includes("阿璃"));
+  assert.ok(catalog.unitByApiName.get("DA_RenataGlasc19").aliases.includes("列娜塔"));
+
+  const rankings = {
+    candidates: [
+      {
+        compId: "cluster:jinx",
+        name: "离子火花 · 金克丝",
+        patch: "current",
+        units: [
+          { apiName: "DA_Jinx19", name: "金克丝" },
+          { apiName: "DA_Aurora19", name: "阿罗拉" }
+        ],
+        traits: [],
+        coreBuilds: [{ unitApiName: "DA_Jinx19", items: [], games: 40000 }],
+        stats: { games: 55000 },
+        source: { clusterId: "1", updatedAt: "2026-12-10T00:00:00Z" }
+      },
+      {
+        compId: "cluster:aurora_alistar",
+        name: "高能 · 阿罗拉",
+        patch: "current",
+        units: [
+          { apiName: "DA_Aurora19", name: "阿罗拉" },
+          { apiName: "DA_Alistar19", name: "阿利斯塔" }
+        ],
+        traits: [],
+        coreBuilds: [{ unitApiName: "DA_Aurora19", items: [], games: 9000 }],
+        stats: { games: 12000 },
+        source: { clusterId: "2", updatedAt: "2026-12-10T00:00:00Z" }
+      }
+    ],
+    source: { updatedAt: "2026-12-10T00:00:00Z" },
+    warnings: []
+  };
+
+  const resolved = resolveCompositionMention(rankings, {
+    mention: "阿罗拉牛头这个阵容",
+    catalog
+  });
+  assert.equal(resolved.resolution.status, "resolved");
+  assert.equal(resolved.resolution.matchedBy, "multi_entity_intersection");
+  assert.equal(resolved.results[0].compositionRef.compId, "cluster:aurora_alistar");
+});
+
+test("entity_catalog_query resolves 五杀转, 法穿棒, 三项, and 银織黎明 without ambiguity", () => {
+  const catalog = createCatalog({
+    units: [],
+    traits: [],
+    items: [
+      { apiName: "DA_EmblemPentakill19", zhName: "五杀乐队纹章", category: "emblem", aliases: ["五杀乐队纹章"] },
+      { apiName: "TFT_Item_StatikkShiv", zhName: "虚空之杖", category: "ordinary_completed", aliases: ["电刀", "法穿", "虚空之杖", "法穿棒"] },
+      { apiName: "TFT4_Item_OrnnInfinityForce", zhName: "三相之力", category: "artifact", aliases: ["三相", "三相之力", "三项"] },
+      { apiName: "TFT_Item_Artifact_SilvermereDawn", zhName: "秘银黎明", category: "artifact", aliases: ["密银黎明", "秘银黎明", "银织黎明"] }
+    ]
+  });
+  const res = queryEntityCatalog({
+    catalog,
+    details: { items: new Map() },
+    input: { entityType: "item", filters: { names: ["五杀转", "法穿棒", "三项", "银織黎明"] } }
+  });
+  assert.deepEqual(
+    res.resolution.requests.map((r) => [r.status, r.candidates[0]?.apiName]),
+    [
+      ["resolved", "DA_EmblemPentakill19"],
+      ["resolved", "TFT_Item_StatikkShiv"],
+      ["resolved", "TFT4_Item_OrnnInfinityForce"],
+      ["resolved", "TFT_Item_Artifact_SilvermereDawn"]
+    ]
+  );
+});
+
+test("patch_facts accepts hotfix letter suffixes like 19.1c and 18.3b without throwing TypeError", () => {
+  const bundle = createTftToolHandlers({ seasonContext: { id: "set19-live", currentPatch: "19.1" } });
+  const patchFacts = bundle.handlers?.patch_facts ?? bundle.patch_facts;
+  const unindexed = patchFacts({ patch: "19.1c" });
+  assert.equal(unindexed.status, "not_found");
+  assert.equal(unindexed.patch, "19.1c");
+  const indexedHotfix = patchFacts({ patch: "18.3b" });
+  assert.equal(indexedHotfix.status, "found");
+  assert.equal(indexedHotfix.patch, "18.3");
+});
+
+test("validateFinishAction accepts 0-100 scale trailing-zero percentages (13.00%) and contextual season version 19.1 while rejecting fake stats", () => {
+  const ledger = new EvidenceLedger({
+    now: () => Date.parse("2026-12-10T00:00:00Z"),
+    validate: () => ({ valid: true, errors: [] })
+  });
+  const added = ledger.add({
+    toolResult: {
+      toolCallId: "tc-num",
+      toolName: "emblem_rankings",
+      value: {
+        type: "emblem_rankings",
+        rows: [{ item: { apiName: "DA_Emblem1", name: "主唱纹章" }, stats: { win: 13, games: 1500 } }],
+        updatedAt: "2026-12-10T00:00:00Z"
+      },
+      metadata: { source: "metatft", updatedAt: "2026-12-10T00:00:00Z" }
+    }
+  });
+  const okValidation = validateFinishAction({
+    type: "finish",
+    reasonCode: "sufficient_evidence",
+    answer: "在当前19.1版本中，主唱纹章登顶率为 13.00%（样本 1500）。",
+    evidenceIds: [added.entry.evidenceId]
+  }, ledger, { seasonContextId: "set19-live" });
+  assert.equal(okValidation.valid, true, JSON.stringify(okValidation.errors));
+
+  const badValidation = validateFinishAction({
+    type: "finish",
+    reasonCode: "sufficient_evidence",
+    answer: "主唱纹章前四率为 19.1%，登顶率为 14.00%。",
+    evidenceIds: [added.entry.evidenceId]
+  }, ledger, { seasonContextId: "set19-live" });
+  assert.equal(badValidation.valid, false);
+});
+
+test("absent-season champion radiant query asking which champion does not trigger unnecessary_equipment_item_clarification", async () => {
+  const runtime = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    reactDecisionProvider: async () => ({
+      schemaVersion: "react-action.v1",
+      type: "ask_user",
+      question: "当前赛季未找到贾克斯，请问你想查询哪个英雄的光明装备？",
+      missingFields: ["context"],
+      reasonCode: "missing_context"
+    })
+  });
+  const { statusCode, payload } = await handleReactChatRequest({
+    input: "贾克斯的光明装备",
+    seasonContextId: "set19-live",
+    locale: "zh-CN"
+  }, runtime);
+  assert.equal(statusCode, 200);
+  assert.equal(payload.status, "clarification_required");
+  assert.notEqual(payload.terminationReason, "unnecessary_equipment_item_clarification");
 });

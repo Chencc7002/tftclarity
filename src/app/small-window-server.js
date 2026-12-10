@@ -1371,18 +1371,22 @@ function beginNdjson(res, statusCode = 200) {
 
 function writeNdjson(res, payload) {
   if (res.destroyed || res.writableEnded) return false;
-  if (publicQueryResponses.has(res)) {
-    if (payload.type === "diagnostic") return true;
-    if (payload.type === "complete") payload = { ...payload, payload: userQueryResult(payload.payload) };
-    if (payload.event) {
-      const { phase, type, sequence, data = {} } = payload.event;
-      const fields = ["type", "tool", "iteration", "stage", "source", "resultType", "evidenceCount", "terminationReason", "code"];
-      const progress = Object.fromEntries(fields.filter(key => ["string", "number"].includes(typeof data[key])).map(key => [key, data[key]]));
-      payload = { type: payload.type, event: { phase, type, sequence, data: progress } };
+  try {
+    if (publicQueryResponses.has(res)) {
+      if (payload.type === "diagnostic") return true;
+      if (payload.type === "complete") payload = { ...payload, payload: userQueryResult(payload.payload) };
+      if (payload.event) {
+        const { phase, type, sequence, data = {} } = payload.event;
+        const fields = ["type", "tool", "iteration", "stage", "source", "resultType", "evidenceCount", "terminationReason", "code"];
+        const progress = Object.fromEntries(fields.filter(key => ["string", "number"].includes(typeof data[key])).map(key => [key, data[key]]));
+        payload = { type: payload.type, event: { phase, type, sequence, data: progress } };
+      }
+      return res.write(`${JSON.stringify(payload, publicQueryField)}\n`);
     }
-    return res.write(`${JSON.stringify(payload, publicQueryField)}\n`);
+    return res.write(`${JSON.stringify(payload)}\n`);
+  } catch {
+    return false;
   }
-  return res.write(`${JSON.stringify(payload)}\n`);
 }
 
 async function readJsonRequest(req, maxBytes = 32 * 1024) {
@@ -5091,7 +5095,7 @@ export async function createSmallWindowRuntimeAsync(options = {}, env = process.
         ...reactDecisionLlmConfig,
         timeoutMs: options.reactDecisionTimeoutMs
           ?? env.TFT_AGENT_REACT_DECISION_TIMEOUT_MS
-          ?? 25_000,
+          ?? 12_000,
         thinkingMode: options.reactDecisionThinkingMode ?? reactDecisionLlmConfig.thinkingMode ?? "disabled",
         maxTokens: options.reactDecisionMaxTokens ?? 1800,
         fetchImpl: options.reactDecisionFetch ?? options.structuredParserFetch ?? options.llmFetch,
@@ -10109,7 +10113,9 @@ export async function streamReactChatResponse(req, res, body, runtime, context =
       });
     }
   }
-  res.end();
+  if (!res.destroyed && !res.writableEnded) {
+    res.end();
+  }
 }
 
 export async function handlePreferencesRequest(body, runtime, scope = null) {
@@ -12169,6 +12175,10 @@ export function createSmallWindowHandler(options = {}) {
   const playerPoolRouter = createPlayerPoolApiRouter();
 
   return async function smallWindowHandler(req, res) {
+    // Absorb socket-level disconnect errors (ECONNRESET / EPIPE / aborted) so an unclean
+    // client hangup after body parsing never crashes the Node HTTP process.
+    req.on("error", () => {});
+    res.on("error", () => {});
     const url = new URL(req.url, `http://${req.headers.host ?? "localhost"}`);
     applySecurityHeaders(res);
     const publicVisitor = accessService.config.enabled && !hasValidAdminToken(req, runtime);
@@ -12317,8 +12327,14 @@ export function createSmallWindowHandler(options = {}) {
       if (req.method === "POST" && url.pathname === "/api/recommend") {
         const body = await readJsonRequest(req);
         const controller = new AbortController();
-        const abortRequest = () => controller.abort(new Error("HTTP client disconnected"));
+        const abortRequest = () => {
+          if (!controller.signal.aborted) {
+            controller.abort(Object.assign(new Error("HTTP client disconnected"), { code: "run_cancelled" }));
+          }
+        };
         req.once("aborted", abortRequest);
+        req.once("error", abortRequest);
+        res.once("error", abortRequest);
         res.once("close", () => {
           if (!res.writableEnded) abortRequest();
         });
@@ -12355,16 +12371,32 @@ export function createSmallWindowHandler(options = {}) {
         return runWithSseBulkhead(async () => {
           const body = await readJsonRequest(req);
           const controller = new AbortController();
-          const abortRequest = () => controller.abort(new Error("HTTP client disconnected"));
+          const abortRequest = () => {
+            if (!controller.signal.aborted) {
+              controller.abort(Object.assign(new Error("HTTP client disconnected"), { code: "run_cancelled" }));
+            }
+          };
+          const hardStreamTimer = setTimeout(() => {
+            if (!controller.signal.aborted) {
+              controller.abort(Object.assign(new Error("Stream hard deadline exceeded"), { code: "run_timed_out" }));
+            }
+          }, 55_000);
+          hardStreamTimer.unref?.();
           req.once("aborted", abortRequest);
+          req.once("error", abortRequest);
+          res.once("error", abortRequest);
           res.once("close", () => {
             if (!res.writableEnded) abortRequest();
           });
-          return streamRecommendResponse(req, res, body, runtime, {
-            visitor,
-            accessService,
-            signal: controller.signal
-          });
+          try {
+            return await streamRecommendResponse(req, res, body, runtime, {
+              visitor,
+              accessService,
+              signal: controller.signal
+            });
+          } finally {
+            clearTimeout(hardStreamTimer);
+          }
         });
       }
 
@@ -12375,17 +12407,34 @@ export function createSmallWindowHandler(options = {}) {
             ? await playerPoolRouter.resolveAnalysisContext(body.analysisContext, { scope: visitor.scope })
             : null;
           const controller = new AbortController();
-          const abortRequest = () => controller.abort(new Error("HTTP client disconnected"));
+          const abortRequest = () => {
+            if (!controller.signal.aborted) {
+              controller.abort(Object.assign(new Error("HTTP client disconnected"), { code: "run_cancelled" }));
+            }
+          };
+          const hardDeadlineMs = Math.max(35_000, Number(runtime.reactChatBudget?.deadlineMs ?? 30_000) + 15_000);
+          const hardStreamTimer = setTimeout(() => {
+            if (!controller.signal.aborted) {
+              controller.abort(Object.assign(new Error("Stream hard deadline exceeded"), { code: "run_timed_out" }));
+            }
+          }, hardDeadlineMs);
+          hardStreamTimer.unref?.();
           req.once("aborted", abortRequest);
+          req.once("error", abortRequest);
+          res.once("error", abortRequest);
           res.once("close", () => {
             if (!res.writableEnded) abortRequest();
           });
-          return streamReactChatResponse(req, res, body, runtime, {
-            visitor,
-            accessService,
-            trustedAnalysisContext,
-            signal: controller.signal
-          });
+          try {
+            return await streamReactChatResponse(req, res, body, runtime, {
+              visitor,
+              accessService,
+              trustedAnalysisContext,
+              signal: controller.signal
+            });
+          } finally {
+            clearTimeout(hardStreamTimer);
+          }
         });
       }
 

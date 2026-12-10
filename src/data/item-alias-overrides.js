@@ -305,7 +305,7 @@ export const ITEM_ALIAS_OVERRIDES = [
     apiName: "TFT_Item_StatikkShiv",
     zhName: "虚空之杖",
     shortName: "电刀",
-    aliases: ["电刀", "法穿", "statikk", "shiv", "Void Staff"],
+    aliases: ["电刀", "法穿", "虚空之杖", "法穿棒", "法穿杖", "statikk", "shiv", "Void Staff", "voidstaff"],
     confidence: 1,
     source: "manual"
   },
@@ -589,7 +589,7 @@ export const ITEM_ALIAS_OVERRIDES = [
   {
     apiName: "TFT_Item_Artifact_SilvermereDawn",
     shortName: "密银",
-    aliases: ["密银", "密银黎明", "秘银黎明", "秘银", "silvermere dawn"],
+    aliases: ["密银", "密银黎明", "秘银黎明", "银织黎明", "秘银", "silvermere dawn"],
     confidence: 1,
     source: "manual_current_official_aliases",
     season: "TFT17"
@@ -638,7 +638,7 @@ export const ITEM_ALIAS_OVERRIDES = [
     apiName: "TFT4_Item_OrnnInfinityForce",
     zhName: "三相之力",
     shortName: "三相",
-    aliases: ["三相", "三相之力", "infinity force"],
+    aliases: ["三相", "三相之力", "三项", "三项之力", "infinity force", "trinity force"],
     confidence: 1,
     source: "manual"
   },
