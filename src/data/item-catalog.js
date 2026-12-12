@@ -46,7 +46,9 @@ const SUPPORT_OR_TACTICIAN_PATTERNS = [
 
 const CONSUMABLE_ITEM_PATTERNS = [
   /^TFT_Consumable_/,
-  /^TFT\d+_Consumable_/
+  /^TFT\d+_Consumable_/,
+  /^TFT19_.*_Selector\d*$/i,
+  /^TFT19_MundoUnique_Contract$/i
 ];
 
 const seedByApiName = new Map(ITEMS.map((item) => [item.apiName, item]));
@@ -192,11 +194,28 @@ function deriveEmblemAlias(apiName) {
   };
 }
 
+const TRAIT_EMBLEM_STEM_SYNONYMS = Object.freeze({
+  真实伤害: ["真伤"],
+  心之钢: ["心钢"],
+  独立音乐人: ["独立"],
+  编舞师: ["编舞者", "编舞"],
+  迅击鼓手: ["迅疾鼓手", "鼓手", "迅击"],
+  大触打击乐: ["大触", "打击乐"],
+  高能流行: ["高能", "超流行"],
+  古典乐: ["古典", "古典音乐"],
+  爵士乐: ["爵士"],
+  五杀乐队: ["五杀", "五杀摇滚"],
+  摇滚恶魔: ["恶魔摇滚"],
+  花式射手: ["花式", "弹射射手"],
+  音乐制作人: ["制作人"],
+  电子舞曲: ["电音", "EDM"],
+  舞者: ["狂舞手"],
+  天才: ["神童"],
+  非主流: ["叛逆者"]
+});
+
 function shortTraitEmblemStems(traitName) {
-  const stems = [traitName];
-  if (traitName === "真实伤害") stems.push("真伤");
-  if (traitName === "心之钢") stems.push("心钢");
-  if (traitName === "独立音乐人") stems.push("独立");
+  const stems = [traitName, ...(TRAIT_EMBLEM_STEM_SYNONYMS[traitName] ?? [])];
   const stripped = traitName.replace(/(?:乐队|音乐|流行|摇滚)$/u, "");
   if (stripped && stripped !== traitName && stripped.length >= 2) {
     stems.push(stripped);
@@ -205,7 +224,7 @@ function shortTraitEmblemStems(traitName) {
 }
 
 function deriveSet18DaEmblemAlias(apiName, localizedName) {
-  if (!/^(?:DA_(?:\d+_)?.*Emblem|TFT\d*_Item_.*Emblem)/i.test(String(apiName ?? ""))) return null;
+  if (!/^(?:DA_(?:\d+_)?.*Emblem|TFT\d*_(?:Item_)?.*Emblem)/i.test(String(apiName ?? ""))) return null;
   const emblemName = String(localizedName ?? "").trim();
   if (!emblemName.endsWith("纹章")) return null;
 
@@ -216,8 +235,7 @@ function deriveSet18DaEmblemAlias(apiName, localizedName) {
     shortName: emblemName,
     aliases: [
       emblemName,
-      ...stems.flatMap((stem) => [`${stem}转`, `${stem}转职`]),
-      `${traitName}徽章`,
+      ...stems.flatMap((stem) => [`${stem}纹章`, `${stem}徽章`, `${stem}转`, `${stem}转职`]),
       apiToken(apiName)
     ],
     source: "derived_s18_da_emblem_alias",
@@ -441,7 +459,12 @@ export function classifyItemApiName(apiName, options = {}) {
   if (CONSUMABLE_ITEM_PATTERNS.some((pattern) => pattern.test(itemName))) return "consumable";
   if (/^DA_(?:Blast|Health|Mana)Potion18/i.test(itemName)) return "consumable";
   if (/_?Radiant$/i.test(itemName) || /^TFT5_Item_/.test(itemName)) return "radiant";
-  if (itemName.includes("EmblemItem") || /^DA_18_Emblem/i.test(itemName) || /^DA_.+19_Emblem$/i.test(itemName)) return "emblem";
+  if (
+    itemName.includes("EmblemItem")
+    || /^TFT\d*_Emblem_/i.test(itemName)
+    || /^DA_18_Emblem/i.test(itemName)
+    || /^DA_.+19_Emblem$/i.test(itemName)
+  ) return "emblem";
   if (ARTIFACT_PATTERNS.some((pattern) => pattern.test(itemName)) || /^DA_(?:Artifact_|Item_Artifact_)/i.test(itemName)) return "artifact";
   if (SUPPORT_OR_TACTICIAN_PATTERNS.some((pattern) => pattern.test(itemName)) || /^DA_Tacticians/i.test(itemName)) return "support";
   if (SET_SPECIAL_PATTERNS.some((pattern) => pattern.test(itemName))) return "set_special";

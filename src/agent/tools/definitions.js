@@ -19,7 +19,7 @@ const DESCRIPTIONS = Object.freeze({
   item_details: "Requires an official item apiName and returns current trusted item catalog details. For a user-facing name or alias, call entity_catalog_query first. Do not guess apiName. Not for ranking equipment strength.",
   item_details_batch: "Return current-season official details for 1 to 4 item apiNames selected by a deterministic prior unit_builds or unit_builds_batch plan. The apiNames must exactly match the supplied mechanismQueryPlan or composition itemContentionPlan; never add, remove, or reorder items.",
   trait_details: "Requires an official trait apiName and returns current trusted trait catalog details. For a user-facing name or alias, call entity_catalog_query first. Do not guess apiName. Not for live composition strength.",
-  entity_catalog_query: "Query current TFT units, items or traits with bounded filters or exact normalized name/alias resolution. For natural-language entity names, call this before a details tool and follow resolution.requests[].status; never guess an apiName or silently choose an ambiguous candidate.",
+  entity_catalog_query: "Query current TFT units, items, traits or augments (强化符文/海克斯) with bounded filters or exact normalized name/alias resolution. For natural-language entity names, call this before a details tool and follow resolution.requests[].status; for entityType='augment', results directly include official tier and effect description so no separate details tool call is needed. Never guess an apiName or silently choose an ambiguous candidate.",
   composition_member_statistics: "Aggregate current composition samples by unit and optionally exclude native members of a target trait. Use for non-trait splash-unit statistics, never emblem-carrier rankings.",
   patch_facts: "Return exact numeric-only official TFT patch facts with patch release time, traceable revision dates and parent links, stable entity IDs, buff/nerf direction, and before/after values. Use this before summarizing patch changes or combining patch facts with statistics. Omit patch only for the current server-scoped patch. This tool provides official facts, not causal or performance conclusions.",
   game_mechanics_tables: "Return current-season TFT reference tables and probabilities from MetaTFT lookups (server-scoped to the active season/set): shop odds by level (shop_odds), champion bag/pool sizes (pool_sizes), leveling XP and streak income (level_xp), augment tier distribution odds (augment_odds), opening encounters (encounters), stage/orb loot tables (loot_orbs), and trait/mechanic cashout & reward tables (trait_rewards, e.g. True Damage / 8-Bit / Hyperpop / Collab / Ionic Spark / Indie / Twisted Fate / Prismatic Tours / Unearthed Treasure / Golden Egg / Coven / Draven Bounties). Use tableKey (Chinese or English trait/table name) and optional tier/threshold or level to filter. Never guess probabilities or cashout rewards.",
@@ -376,6 +376,7 @@ const CAPABILITIES = Object.freeze({
       action: "search",
       allowedEntityTypes: ["trait", "game_concept", "champion", "item", "patch"],
       allowNoEntities: true,
+      requiredConstraints: ["mechanicsTableCategory"],
       features: ["game_mechanics_tables"],
       goals: ["find_relevant_data", "explain_concept_or_entity"],
       outputs: ["results", "evidence"]
@@ -384,6 +385,7 @@ const CAPABILITIES = Object.freeze({
       action: "explain",
       allowedEntityTypes: ["trait", "game_concept", "champion", "item", "patch"],
       allowNoEntities: true,
+      requiredConstraints: ["mechanicsTableCategory"],
       features: ["game_mechanics_tables"],
       goals: ["explain_concept_or_entity"],
       outputs: ["explanation", "evidence"]
@@ -514,7 +516,7 @@ const PARAMETER_SCHEMAS = Object.freeze({
   buildLimit: { type: "integer" },
   positiveOnly: { type: "boolean" },
   sort: { type: "string" },
-  entityType: { type: "string", enum: ["unit", "item", "trait"] },
+  entityType: { type: "string", enum: ["unit", "item", "trait", "augment"] },
   filters: {
     type: "object",
     additionalProperties: false,

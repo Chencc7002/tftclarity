@@ -1,9 +1,22 @@
 import { normalizeAlias } from "../../core/normalizer.js";
 
 const GENERIC_COMPOSITION_WORDS = /(?:阵容|体系|玩法|组合|套路|comp(?:osition)?)/giu;
+const LEADING_CLIENT_PREFIX = /^(?:金铲铲(?:之战)?|云顶(?:之弈)?|tft)(?:里|中|的)?/iu;
+const BROAD_COMPOSITION_OVERVIEW_TOKENS = /(?:金铲铲(?:之战)?|云顶(?:之弈)?|tft|s\d+|set\s*\d+|当前|目前|最新|现在|今日|今天|本|新|版本|赛季|环境|热门|强势|上分|吃鸡|登顶|前四|胜率|最强|厉害|好用|好玩|稳定|主流|梯度|排行|排名|榜单|推荐|盘点|汇总|总览|赌狗|低费|追三|d牌|搜牌|reroll|84|95|八四|九五|阵容|体系|玩法|组合|套路|有什么|有哪些|什么|哪些|几套|一下|求|看看|查看|查询|玩|的|里|中|吗|呢|啊|吧|meta|best|top|comps?|compositions?)/giu;
+
+export function isBroadCompositionOverviewMention(value) {
+  const normalized = normalizeAlias(value);
+  if (!normalized) return false;
+  return normalized.replace(BROAD_COMPOSITION_OVERVIEW_TOKENS, "").trim().length === 0;
+}
 
 function compact(value) {
-  return normalizeAlias(value).replace(GENERIC_COMPOSITION_WORDS, "");
+  const normalized = normalizeAlias(value);
+  if (!normalized || isBroadCompositionOverviewMention(normalized)) return "";
+  const withoutClientPrefix = normalized.replace(LEADING_CLIENT_PREFIX, "");
+  const target = withoutClientPrefix || normalized;
+  if (isBroadCompositionOverviewMention(target)) return "";
+  return target.replace(GENERIC_COMPOSITION_WORDS, "");
 }
 
 function compactIdentity(value) {

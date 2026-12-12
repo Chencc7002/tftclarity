@@ -143,6 +143,15 @@ test("async server factory wires the configured model without making eager slang
   let calls = 0;
   const runtime = await createSmallWindowRuntimeAsync({
     cacheStore: new MemoryCacheStore(), catalog: createCatalog(structuredClone(fixture.catalog)),
+    officialEntityDetails: {
+      meta: { updatedAt: "2026-09-06T00:00:00.000Z" },
+      units: new Map(fixture.catalog.units.map(unit => [unit.apiName, {
+        name: unit.zhName,
+        cost: unit.cost ?? 1,
+        ability: { name: "测试技能", description: "测试技能说明" }
+      }])),
+      traits: new Map()
+    },
     seasonContextService: createLegacySeasonFixture(), fetchItems: false, metaTFTClient: {}, compsClient: {},
     llmProvider: "chat", llmEndpoint: "https://configured.test/chat", llmModel: "test-model", llmMode: "auto",
     entitySlangFetch: async (url, options) => {

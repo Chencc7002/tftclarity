@@ -2,8 +2,9 @@ import { normalizeAlias } from "../../core/normalizer.js";
 import { akaliAliases, akaliForm } from "../../react/entity-confirmation.js";
 import { applyEntityNameCandidates, normalizeEntityNameResolutionMode } from "./entity-name-candidates.js";
 
-const ENTITY_TYPES = new Set(["unit", "item", "trait"]);
+const ENTITY_TYPES = new Set(["unit", "item", "trait", "augment"]);
 const MAX_LIMIT = 200;
+const AUGMENT_SUFFIX_NOISE = /(?:海克斯(?:强化)?|强化符文|强化|符文)$/u;
 
 function array(value) {
   return Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
@@ -21,12 +22,30 @@ function displayName(record = {}) {
     ?? record.apiName;
 }
 
-function catalogRecords(catalog, entityType) {
-  return entityType === "unit"
-    ? array(catalog?.units)
-    : entityType === "item"
-      ? array(catalog?.items)
-      : array(catalog?.traits);
+function augmentCatalogRecords(catalog, details) {
+  const byApiName = new Map();
+  for (const row of array(catalog?.augments)) {
+    const apiName = String(row?.apiName ?? "").trim();
+    if (apiName) byApiName.set(apiName, row);
+  }
+  for (const [apiName, official] of details?.augments?.entries?.() ?? []) {
+    const existing = byApiName.get(apiName) ?? {};
+    byApiName.set(apiName, {
+      ...official,
+      ...existing,
+      apiName,
+      name: displayName({ ...official, ...existing }),
+      aliases: [...new Set([...(official?.aliases ?? []), ...(existing?.aliases ?? [])])]
+    });
+  }
+  return [...byApiName.values()];
+}
+
+function catalogRecords(catalog, entityType, details) {
+  if (entityType === "unit") return array(catalog?.units);
+  if (entityType === "item") return array(catalog?.items);
+  if (entityType === "augment") return augmentCatalogRecords(catalog, details);
+  return array(catalog?.traits);
 }
 
 function canonicalApiName(record, entityType) {
@@ -34,6 +53,26 @@ function canonicalApiName(record, entityType) {
     ? baseTraitId(record?.apiName ?? record?.filterId)
     : String(record?.apiName ?? "");
 }
+
+const EMBLEM_STEM_SYNONYMS = Object.freeze({
+  真实伤害: ["真伤"],
+  心之钢: ["心钢"],
+  独立音乐人: ["独立"],
+  编舞师: ["编舞者", "编舞"],
+  迅击鼓手: ["迅疾鼓手", "鼓手", "迅击"],
+  大触打击乐: ["大触", "打击乐"],
+  高能流行: ["高能", "超流行"],
+  古典乐: ["古典", "古典音乐"],
+  爵士乐: ["爵士"],
+  五杀乐队: ["五杀", "五杀摇滚"],
+  摇滚恶魔: ["恶魔摇滚"],
+  花式射手: ["花式", "弹射射手"],
+  音乐制作人: ["制作人"],
+  电子舞曲: ["电音", "EDM"],
+  舞者: ["狂舞手"],
+  天才: ["神童"],
+  非主流: ["叛逆者"]
+});
 
 function derivedEmblemAliases(record, entityType) {
   if (entityType !== "item") return [];
@@ -51,13 +90,18 @@ function derivedEmblemAliases(record, entityType) {
     if (!match) continue;
     const stem = match[1].trim();
     if (!stem) continue;
-    derived.push(`${stem}转`, `${stem}转职`);
-    if (stem === "真实伤害") derived.push("真伤转", "真伤转职");
-    if (stem === "心之钢") derived.push("心钢转", "心钢转职");
-    if (stem === "独立音乐人") derived.push("独立转", "独立转职");
+    const stems = [stem, ...(EMBLEM_STEM_SYNONYMS[stem] ?? [])];
     const shortStem = stem.replace(/(?:乐队|音乐|流行|摇滚)$/u, "");
     if (shortStem && shortStem !== stem && shortStem.length >= 2) {
-      derived.push(`${shortStem}转`, `${shortStem}转职`);
+      stems.push(shortStem);
+    }
+    for (const candidateStem of new Set(stems)) {
+      derived.push(
+        `${candidateStem}纹章`,
+        `${candidateStem}徽章`,
+        `${candidateStem}转`,
+        `${candidateStem}转职`
+      );
     }
   }
   return derived;
@@ -133,42 +177,58 @@ function recordAliases(record, entityType, extraAliases = []) {
   ].filter(Boolean).map(String);
 }
 
+function normalizedEntityQueryCandidates(inputName, entityType) {
+  const primary = normalizeAlias(inputName);
+  if (!primary || entityType !== "augment") return [primary];
+  const stripped = normalizeAlias(String(inputName ?? "").trim().replace(AUGMENT_SUFFIX_NOISE, ""));
+  return stripped && stripped.length >= 2 && stripped !== primary
+    ? [primary, stripped]
+    : [primary];
+}
+
 function exactAliasResolution(catalog, entityType, requestedNames, details) {
-  const records = catalogRecords(catalog, entityType).filter((record) => record?.current !== false);
+  const records = catalogRecords(catalog, entityType, details).filter((record) => record?.current !== false);
   const unitDisambiguation = entityType === "unit"
     ? buildDuplicateUnitDisambiguation(records, catalog, details)
     : null;
   const requests = requestedNames.map((inputName) => {
-    const normalizedName = normalizeAlias(inputName);
+    const queryCandidates = normalizedEntityQueryCandidates(inputName, entityType);
+    const normalizedName = queryCandidates[0];
     const byApiName = new Map();
-    for (const record of records) {
-      const apiName = canonicalApiName(record, entityType);
-      const disambiguation = unitDisambiguation?.get(apiName);
-      const matchedAlias = recordAliases(record, entityType, disambiguation?.extraAliases).find((alias) => (
-        normalizeAlias(alias) === normalizedName
-      ));
-      if (!matchedAlias || !apiName || byApiName.has(apiName)) continue;
-      byApiName.set(apiName, {
-        apiName,
-        name: String(disambiguation?.candidateName ?? displayName(record)),
-        matchedAlias
-      });
-    }
-    const exactMatchCount = byApiName.size;
-    if (exactMatchCount === 0) {
+    for (const targetKey of queryCandidates) {
+      if (byApiName.size > 0) break;
       for (const record of records) {
-        const matchedAlias = array(record?.fuzzyAliases).find((alias) => (
-          normalizeAlias(alias) === normalizedName
-        ));
         const apiName = canonicalApiName(record, entityType);
-        if (!matchedAlias || !apiName || byApiName.has(apiName)) continue;
         const disambiguation = unitDisambiguation?.get(apiName);
+        const matchedAlias = recordAliases(record, entityType, disambiguation?.extraAliases).find((alias) => (
+          normalizeAlias(alias) === targetKey
+        ));
+        if (!matchedAlias || !apiName || byApiName.has(apiName)) continue;
         byApiName.set(apiName, {
           apiName,
           name: String(disambiguation?.candidateName ?? displayName(record)),
-          matchedAlias,
-          matchType: "curated_fuzzy_alias"
+          matchedAlias
         });
+      }
+    }
+    const exactMatchCount = byApiName.size;
+    if (exactMatchCount === 0) {
+      for (const targetKey of queryCandidates) {
+        if (byApiName.size > 0) break;
+        for (const record of records) {
+          const matchedAlias = array(record?.fuzzyAliases).find((alias) => (
+            normalizeAlias(alias) === targetKey
+          ));
+          const apiName = canonicalApiName(record, entityType);
+          if (!matchedAlias || !apiName || byApiName.has(apiName)) continue;
+          const disambiguation = unitDisambiguation?.get(apiName);
+          byApiName.set(apiName, {
+            apiName,
+            name: String(disambiguation?.candidateName ?? displayName(record)),
+            matchedAlias,
+            matchType: "curated_fuzzy_alias"
+          });
+        }
       }
     }
     const candidates = [...byApiName.values()].sort((left, right) => (
@@ -276,9 +336,27 @@ function traitRecords(catalog, details) {
   return [...grouped.values()];
 }
 
+function augmentRecords(catalog, details) {
+  return augmentCatalogRecords(catalog, details).map((augment) => {
+    const official = details?.augments?.get?.(augment.apiName) ?? {};
+    const rarity = augment.rarity ?? official.rarity ?? "unknown";
+    return {
+      apiName: augment.apiName,
+      name: displayName({ ...official, ...augment }),
+      enName: augment.enName ?? official.enName ?? null,
+      rarity,
+      tierLabel: augment.tierLabel ?? official.tierLabel ?? null,
+      category: rarity,
+      description: official.description ?? augment.description ?? null,
+      tags: array(official.tags ?? augment.tags),
+      current: augment.current !== false
+    };
+  });
+}
+
 export function queryEntityCatalog({ catalog, details, input = {}, updatedAt, nameResolution = {} } = {}) {
   const entityType = String(input.entityType ?? "");
-  if (!ENTITY_TYPES.has(entityType)) throw new TypeError("entityType must be unit, item or trait");
+  if (!ENTITY_TYPES.has(entityType)) throw new TypeError("entityType must be unit, item, trait or augment");
   const filters = input.filters && typeof input.filters === "object" ? input.filters : {};
   const requestedTraitIds = array(filters.traits).map(String);
   const requestedTraitNames = traitNamesFor(filters, catalog);
@@ -293,7 +371,9 @@ export function queryEntityCatalog({ catalog, details, input = {}, updatedAt, na
     ? unitRecords(catalog, details)
     : entityType === "item"
       ? itemRecords(catalog, details)
-      : traitRecords(catalog, details);
+      : entityType === "augment"
+        ? augmentRecords(catalog, details)
+        : traitRecords(catalog, details);
   results = results.filter((record) => {
     if (filters.cost !== undefined && !array(filters.cost).map(Number).includes(Number(record.cost))) return false;
     if (filters.traitCount !== undefined && entityType === "unit" && !array(filters.traitCount).map(Number).includes(Number(record.traitCount))) return false;
@@ -305,7 +385,7 @@ export function queryEntityCatalog({ catalog, details, input = {}, updatedAt, na
   });
   if (resolution && normalizeEntityNameResolutionMode(nameResolution.mode) !== "off") {
     const eligibleIds = new Set(results.filter(record => record.current !== false).map(record => record.apiName));
-    const currentCatalogRecords = catalogRecords(catalog, entityType)
+    const currentCatalogRecords = catalogRecords(catalog, entityType, details)
       .filter(record => record.current !== false && eligibleIds.has(canonicalApiName(record, entityType)));
     const unitDisambiguation = entityType === "unit"
       ? buildDuplicateUnitDisambiguation(currentCatalogRecords, catalog, details)

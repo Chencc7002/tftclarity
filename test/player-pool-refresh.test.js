@@ -231,8 +231,8 @@ test("refresh follows the active live season and preserves pinned historical/PBE
     const router = createOpggApiRouter({ database: db, playerMatchClient: {
       async callTool(_name, input) {
         observed.push(input.season);
-        const isCurrent = input.season === "set18-live";
-        return { matches: [{ ...match(isCurrent ? "NA1_S18" : "NA1_S17", isCurrent ? "18.1" : "17.8"), set: isCurrent ? "TFTSet18" : "TFTSet17" }], provenance: { refreshStatus: "completed", cacheStatus: "miss" } };
+        const isCurrent = input.season === DEFAULT_SEASON_CONTEXT_ID;
+        return { matches: [{ ...match(isCurrent ? "NA1_S19" : "NA1_S17", isCurrent ? "19.1" : "17.8"), set: isCurrent ? "TFTSet19" : "TFTSet17" }], provenance: { refreshStatus: "completed", cacheStatus: "miss" } };
       }
     } });
     for (const id of ["default-na-pro", "historical"]) {
@@ -240,7 +240,7 @@ test("refresh follows the active live season and preserves pinned historical/PBE
       await router({ method: "POST" }, response, new URL(`http://localhost/api/opgg/pools/${id}/refresh`), { scope: "owner" });
       assert.equal(response.body.refreshedCount, 1);
     }
-    assert.deepEqual(observed, ["set18-live", "set17-live"]);
+    assert.deepEqual(observed, [DEFAULT_SEASON_CONTEXT_ID, "set17-live"]);
     const response = capture();
     const pools = createPlayerPoolApiRouter({ database: db, matchClient: {} });
     await pools({ method: "GET" }, response, new URL("http://localhost/api/player-pools/historical/stats"), { scope: "owner" });
@@ -256,14 +256,14 @@ test("new live pools verify current-season MetaTFT evidence and reject PBE seed 
     const router = createPlayerPoolApiRouter({ database: db, matchClient: {
       async callTool(_name, input) {
         assert.equal(input.environment, "live");
-        assert.equal(input.season, "set18-live");
-        return { returnedCount: 1, matches: [{ ...match("NA1_LIVE18", "18.1"), set: "TFTSet18" }] };
+        assert.equal(input.season, DEFAULT_SEASON_CONTEXT_ID);
+        return { returnedCount: 1, matches: [{ ...match("NA1_LIVE19", "19.1"), set: "TFTSet19" }] };
       }
     } });
     const response = capture();
     await router({ method: "POST", async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ name: "Current", environment: "live", gameName: "Pro", tagLine: "NA1" })); } }, response, new URL("http://localhost/api/player-pools"), { scope: "owner" });
     assert.equal(response.status, 201);
-    assert.equal(response.body.pool.season, "set18-live");
+    assert.equal(response.body.pool.season, DEFAULT_SEASON_CONTEXT_ID);
     const denied = capture();
     await router({ method: "POST" }, denied, new URL(`http://localhost/api/player-pools/${response.body.pool.id}/import-seed`), { scope: "owner" });
     assert.equal(denied.status, 400);

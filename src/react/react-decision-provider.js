@@ -3,6 +3,7 @@ import {
   REACT_ACTION_SCHEMA_VERSION,
   REACT_ACTION_TYPES,
   REACT_ASK_REASON_CODES,
+  REACT_FINISH_REASON_CODES,
   REACT_PURPOSE_CODES,
   validateReactAction
 } from "./react-action.js";
@@ -108,6 +109,12 @@ const ALLOWED_ACTION_FIELDS = Object.freeze({
   finish: new Set(["schemaVersion", "type", "answer", "evidenceIds", "reasonCode", "narrative"])
 });
 const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
+const NON_RETRYABLE_FETCH_ERROR_CODES = new Set([
+  "provider_identity_drift",
+  "hard_cap_enforcement_failure",
+  "candidate_skill_failure",
+  "provider_fuse_open"
+]);
 const TRANSIENT_RETRY_BACKOFF_MS = 200;
 
 function waitForBackoff(ms, signal) {
@@ -129,42 +136,123 @@ function waitForBackoff(ms, signal) {
   });
 }
 
+const KNOWN_SIBLING_ACTION_KEYS = new Set([
+  "tool",
+  "arguments",
+  "purposeCode",
+  "question",
+  "missingFields",
+  "answer",
+  "evidenceIds",
+  "reasonCode",
+  "narrative"
+]);
+
+function isInertActionFieldValue(value) {
+  if (value === null || value === undefined || value === "") return true;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === "object") return Object.keys(value).length === 0;
+  return false;
+}
+
 // Deterministic, zero-privilege normalization of minor structural slips from compact JSON models
-// (e.g. omitted schemaVersion, null sibling keys, non-enum purposeCode, string missingFields).
-// Never invents tools, arguments, evidenceIds, or finish reasonCodes.
+// (e.g. omitted schemaVersion, inert sibling keys, non-enum purposeCode/reasonCode, string missingFields).
+// Never invents tools, arguments, or evidenceIds.
 function normalizeMinorActionShape(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
   const candidate = { ...raw };
-  if (!candidate.type && REACT_ACTION_TYPES.includes(candidate.action)) {
-    candidate.type = candidate.action;
-    delete candidate.action;
+  if (typeof candidate.type === "string") {
+    candidate.type = candidate.type.trim();
+  }
+  if (!candidate.type) {
+    for (const aliasKey of ["action", "command", "operation"]) {
+      const value = typeof candidate[aliasKey] === "string" ? candidate[aliasKey].trim() : null;
+      if (value && REACT_ACTION_TYPES.includes(value)) {
+        candidate.type = value;
+        delete candidate[aliasKey];
+        break;
+      }
+    }
   }
   if (!REACT_ACTION_TYPES.includes(candidate.type)) return raw;
   if (candidate.schemaVersion == null || candidate.schemaVersion === "") {
     candidate.schemaVersion = REACT_ACTION_SCHEMA_VERSION;
   }
+  if (candidate.type === "finish" && !(typeof candidate.answer === "string" && candidate.answer.trim())) {
+    for (const aliasKey of ["message", "response", "content", "text"]) {
+      if (typeof candidate[aliasKey] === "string" && candidate[aliasKey].trim()) {
+        candidate.answer = candidate[aliasKey];
+        delete candidate[aliasKey];
+        break;
+      }
+    }
+  } else if (candidate.type === "ask_user" && !(typeof candidate.question === "string" && candidate.question.trim())) {
+    for (const aliasKey of ["message", "answer", "content", "text"]) {
+      if (typeof candidate[aliasKey] === "string" && candidate[aliasKey].trim()) {
+        candidate.question = candidate[aliasKey];
+        delete candidate[aliasKey];
+        break;
+      }
+    }
+  }
   const allowed = ALLOWED_ACTION_FIELDS[candidate.type];
   for (const key of Object.keys(candidate)) {
-    if (!allowed.has(key) && (candidate[key] === null || candidate[key] === undefined)) {
+    if (
+      !allowed.has(key)
+      && (
+        isInertActionFieldValue(candidate[key])
+        || KNOWN_SIBLING_ACTION_KEYS.has(key)
+        || ["thought", "thinking", "reasoning", "rationale"].includes(key)
+      )
+    ) {
       delete candidate[key];
     }
   }
   if (candidate.type === "call_tool") {
-    if (candidate.arguments === undefined) candidate.arguments = {};
+    if (candidate.arguments === undefined || candidate.arguments === null) {
+      candidate.arguments = {};
+    } else if (typeof candidate.arguments === "string" && candidate.arguments.trim().startsWith("{")) {
+      try {
+        const parsedArgs = JSON.parse(candidate.arguments);
+        if (parsedArgs && typeof parsedArgs === "object" && !Array.isArray(parsedArgs)) {
+          candidate.arguments = parsedArgs;
+        }
+      } catch {
+        // Leave malformed string arguments for schema validation to reject.
+      }
+    }
     if (!REACT_PURPOSE_CODES.includes(candidate.purposeCode)) {
       candidate.purposeCode = "other";
     }
   } else if (candidate.type === "ask_user") {
     if (typeof candidate.missingFields === "string" && candidate.missingFields.trim()) {
       candidate.missingFields = [candidate.missingFields.trim()];
-    } else if (!Array.isArray(candidate.missingFields) || candidate.missingFields.length === 0) {
+    } else if (Array.isArray(candidate.missingFields)) {
+      const cleaned = candidate.missingFields.filter((f) => typeof f === "string" && f.trim());
+      candidate.missingFields = cleaned.length ? cleaned : ["context"];
+    } else {
       candidate.missingFields = ["context"];
     }
     if (!REACT_ASK_REASON_CODES.includes(candidate.reasonCode)) {
       candidate.reasonCode = "missing_context";
     }
   } else if (candidate.type === "finish") {
-    if (candidate.evidenceIds == null) candidate.evidenceIds = [];
+    if (candidate.evidenceIds == null) {
+      candidate.evidenceIds = [];
+    } else if (typeof candidate.evidenceIds === "string") {
+      candidate.evidenceIds = candidate.evidenceIds.trim() ? [candidate.evidenceIds.trim()] : [];
+    }
+    if (!REACT_FINISH_REASON_CODES.includes(candidate.reasonCode)) {
+      if (Array.isArray(candidate.evidenceIds) && candidate.evidenceIds.length > 0) {
+        candidate.reasonCode = "sufficient_evidence";
+      } else if (
+        candidate.reasonCode == null
+        || candidate.reasonCode === ""
+        || ["completed", "other", "not_found", "unavailable"].includes(String(candidate.reasonCode))
+      ) {
+        candidate.reasonCode = "insufficient_evidence";
+      }
+    }
   }
   return candidate;
 }
@@ -174,6 +262,17 @@ function contentFromPayload(payload) {
   const content = payload?.choices?.[0]?.message?.content ?? payload?.choices?.[0]?.text;
   if (Array.isArray(content)) return content.map((part) => part?.text ?? part?.content ?? "").join("");
   return content;
+}
+
+function tryParseJsonWithMinorRepair(rawSlice) {
+  try {
+    return JSON.parse(rawSlice);
+  } catch {
+    const cleaned = rawSlice
+      .replace(/,\s*([}\]])/gu, "$1")
+      .replace(/[\u0000-\u001F]+/gu, (ch) => (ch === "\n" || ch === "\r" ? "\\n" : ch === "\t" ? "\\t" : ""));
+    return JSON.parse(cleaned);
+  }
 }
 
 function parseJsonContent(content) {
@@ -191,7 +290,7 @@ function parseJsonContent(content) {
       .trim();
     const first = withoutFence.indexOf("{");
     const last = withoutFence.lastIndexOf("}");
-    if (first >= 0 && last > first) return JSON.parse(withoutFence.slice(first, last + 1));
+    if (first >= 0 && last > first) return tryParseJsonWithMinorRepair(withoutFence.slice(first, last + 1));
     throw new TypeError("react decision response did not contain valid JSON");
   }
 }
@@ -301,6 +400,7 @@ function gameMechanicsTablesGuidance(toolCatalog = []) {
     "- Bag/pool sizes (卡池张数/每费几张): category='pool_sizes'.",
     "- Leveling XP & streak income (升级经验/连胜连败经济): category='level_xp'.",
     "- Augment tier odds (海克斯银金彩概率/三彩局概率): category='augment_odds'.",
+    "- Named augment / Hextech effect lookup (具体强化符文/海克斯是什么效果, e.g. 金字塔骗局是什么): call entity_catalog_query with entityType='augment' and filters.names=[<augment name>]; results directly contain tierLabel and official description, so finish with reasonCode='sufficient_evidence' citing that evidenceId.",
     "- Opening encounters (开局奇遇): category='encounters'.",
     "- Stage/orb loot tables (战利品法球/白蓝金彩球掉落): category='loot_orbs'.",
     "Cite the returned evidenceId with reasonCode='sufficient_evidence', report exact returned percentages/tiers/rewards without fabricating missing entries, and present multi-tier reward tables clearly in Markdown."
@@ -310,7 +410,7 @@ function gameMechanicsTablesGuidance(toolCatalog = []) {
 function emblemRankingGuidance(toolCatalog = []) {
   if (!toolCatalog.some(tool => tool.name === "emblem_rankings")) return [];
   return [{ role: "system", content: [
-  "When emblem_rankings is available, use it for global emblem strength, Spatula/Frying Pan crafting choices and analysis of that ranking. No champion is required. Use recipeBase=spatula for 金铲铲, pan for 金锅锅, craftable for craftable-only, otherwise all; preserve the user's selected metric, days and filters across follow-ups. Resolve named emblems before sending apiNames. Do not replace a champion-specific unit_builds emblem ranking with global statistics.",
+  "When emblem_rankings is available, use it for global emblem strength, Spatula/Frying Pan crafting choices and analysis of that ranking. No champion is required. Use recipeBase=spatula only when the user asks about crafting with the Spatula component (金铲铲散件/铲子合成转职), pan for 金锅锅, craftable for craftable-only, otherwise all; when 金铲铲 or 金铲铲之战 refers to the game client in a composition query (e.g. 金铲铲热门阵容 / 金铲铲最强阵容), call comps_rankings({}) instead of emblem_rankings. Preserve the user's selected metric, days and filters across follow-ups. Resolve named emblems before sending apiNames. Do not replace a champion-specific unit_builds emblem ranking with global statistics.",
   "Both emblem_rankings and emblem_carriers require category=emblem (转职纹章). They never accept category=artifact (神器), radiant or ordinary equipment. For non-emblem carriers use item_carrier_rankings when available. There is no global artifact-ranking capability in these emblem tools.",
   "emblem_rankings returns all selected rows, sample flags, metric leaders and server-calculated pairwise differences (left minus right; rate differences are percentage points). Explain only supported descriptive differences; do not invent causal uplift, statistical significance or a guaranteed best craft. Name low-sample limits and distinguish popularity from performance. For a previous shortcut follow-up, retrieve current emblem_rankings again; historical summaries are not current statistics. For common holders use emblem_carriers with an exact current ranking or catalog ID; for effects or mechanism explanations obtain item_details evidence separately.",
   "Report sample counts as the full integer from evidence (for example 250240), without rounding or abbreviating to 万, 千, k or M. Use the server-calculated percentage-point gap for comparisons; retain the direction shown by the two rates.",
@@ -459,11 +559,12 @@ function clarificationAndCompMentionGuidance(question, messages = [], seasonCont
   const asksUnlock = /(?:解锁|怎么解锁|如何解锁|解锁条件|unlock)/iu.test(combined);
   const asksBroadCompList = /(?:强势阵容|热门阵容|上分阵容|吃鸡阵容|强度排名|版本强度|物理.*(?:主c|阵容)|法系.*(?:主c|阵容)|(?:ad|ap).*(?:comp|阵容)|meta\s*comps?|best\s*comps?)/iu.test(questionText);
   const asksFastLevelComp = /(?:(?:^|[^\d])(?:84|95)(?:[^\d]|$)|八四|九五)/u.test(questionText);
+  const asksRerollComp = /(?:赌狗|追三.*阵容|低费.*(?:阵容|主c)|[一二三123]费.*赌|reroll\s*comps?)/iu.test(questionText);
   const asksUnitStrength = /(?:真实强度|强度如何|强度怎么样|强不强|厉害吗|超模|t几|梯队)/iu.test(questionText);
-  const asksMultiCompComparison = /(?:哪套.*(?:最强|厉害|好玩|上分)|阵容排名|有哪些阵容|什么阵容能玩|主要输出的阵容)/u.test(questionText);
+  const asksMultiCompComparison = /(?:哪套.*(?:最强|厉害|好玩|上分|胜率|吃鸡|前四)|(?:胜率|吃鸡率?|前四率?|登顶率?|平均排名)最高.*阵容|阵容排名|有哪些阵容|什么阵容(?:能玩|好玩|厉害|最强)|(?:纹章|转职|转).*玩什么(?:阵容)?|主要输出的阵容)/u.test(questionText);
   const asksPatchMetaChange = String(seasonContextId ?? "").startsWith("set19-")
     && /(?:\b19\.\d{1,2}[a-z]?\b|版本环境.*变化)/iu.test(questionText);
-  const mentionsCommonNickname = /(?:天使|猴子|牛头|豹女|吸血鬼|男枪|女枪|琴女|狐狸|阿璃|兔子|炸弹人|卡牌|瞎子|风男|猫咪|蚂蚱|老黑|死歌|寒冰|大树|飞机|龙王|武器|剑魔|法穿棒|三项|五杀转|真伤转|心钢转)/u.test(questionText);
+  const mentionsCommonNickname = /(?:天使|猴子|牛头|豹女|吸血鬼|男枪|女枪|琴女|狐狸|阿璃|兔子|炸弹人|卡牌|瞎子|风男|猫咪|蚂蚱|老黑|死歌|寒冰|大树|飞机|龙王|武器|剑魔|法穿棒|三项|五杀转|真伤转|心钢转|编舞者|迅疾鼓手|天才转)/u.test(questionText);
   const asksUnitEquipment = /(?:神装|出装|配装|三件套|带什么装|装备推荐|best\s*items|bis)/iu.test(questionText);
   const looksLikeBareFragment = !hasPriorClarification
     && recentMessages.length <= 1
@@ -476,6 +577,7 @@ function clarificationAndCompMentionGuidance(question, messages = [], seasonCont
     && !asksUnlock
     && !asksBroadCompList
     && !asksFastLevelComp
+    && !asksRerollComp
     && !asksUnitStrength
     && !asksMultiCompComparison
     && !asksPatchMetaChange
@@ -496,14 +598,17 @@ function clarificationAndCompMentionGuidance(question, messages = [], seasonCont
   if (asksFastLevelComp) {
     lines.push("In TFT strategy terminology, 84 / 八四阵容 means fast-level-8 4-cost carry compositions and 95 / 九五阵容 means fast-level-9 5-cost legendary compositions (they are level+cost archetypes, NOT literal composition names). Call comps_rankings({}) without mention='84阵容' and recommend strong current 4-cost (for 84) or 5-cost (for 95) compositions from the returned evidence.");
   }
+  if (asksRerollComp) {
+    lines.push("In TFT strategy terminology, 赌狗 / 赌狗阵容 / 追三阵容 means low-cost (1-cost to 3-cost) 3-star reroll compositions (an archetype, NOT a literal composition name). Immediately call comps_rankings({}) without mention on step 1 and recommend strong current 1/2/3-cost carry compositions from the returned evidence instead of asking unnecessary confirmation questions first.");
+  }
   if (asksBroadCompList) {
-    lines.push("For broad composition recommendation queries (such as 强势阵容, 当前版本的强度排名, best comp right now, 物理伤害作为主c的阵容), immediately call comps_rankings({}) on step 1 and summarize matching current compositions from the returned evidence rather than asking unnecessary clarifying questions or returning insufficient_evidence without calling tools.");
+    lines.push("For broad composition recommendation queries (such as 强势阵容, 金铲铲热门阵容, 当前版本的强度排名, best comp right now, 物理伤害作为主c的阵容), immediately call comps_rankings({}) without mention on step 1 and summarize matching current compositions from the returned evidence rather than asking unnecessary clarifying questions or returning insufficient_evidence without calling tools.");
   }
   if (asksUnitStrength) {
     lines.push("For single-champion strength evaluation queries (such as 阿狸的真实强度), resolve the champion with entity_catalog_query first, then call BOTH comps_rankings(unit=<resolved champion>) and unit_builds so your answer covers both the champion's meta composition placement/tier and core build performance.");
   }
   if (asksMultiCompComparison) {
-    lines.push("When the user asks to rank, list, or compare which composition is strongest for a champion or trait (such as 薇恩阵容哪套最强 or 以辛德拉作为主要输出的阵容排名) and comps_rankings returns multiple candidate compositions (status='ambiguous' or 'unfiltered'), directly compare and summarize the returned candidate compositions and their stats with reasonCode='sufficient_evidence' instead of asking the user to pick one composition first.");
+    lines.push("When the user asks which composition is strongest or has the highest win/top-4 rate for a champion/trait, or which composition to play with an emblem/trait (such as 编舞者胜率最高的阵容是什么, 编舞者纹章玩什么阵容, or 薇恩阵容哪套最强), resolve the trait/emblem via entity_catalog_query first if needed, then call comps_rankings(mention=<canonical trait or unit name>) (and optionally emblem_carriers for an emblem); when comps_rankings returns multiple candidate compositions (status='ambiguous' or 'unfiltered'), directly compare and summarize the returned candidate compositions and their stats with reasonCode='sufficient_evidence' instead of asking the user to pick one composition first.");
   }
   if (asksPatchMetaChange) {
     lines.push("For patch or meta-shift questions (such as 19.1c后版本环境发生了什么变化): call patch_facts first if patch notes are requested; if patch_facts returns status='not_found' for a current sub-patch, do NOT loop on semantic_search — immediately call comps_trends({}) and/or comps_rankings({}) to summarize current live meta trends and note transparently that line-by-line patch notes for that sub-patch are not indexed yet.");
@@ -795,7 +900,13 @@ export function createReactDecisionProvider(options = {}) {
             signal: controller.signal
           });
         } catch (fetchError) {
-          if (fetchError?.name === "AbortError" || controller.signal.aborted || attempt >= MAX_DECISION_ATTEMPTS) {
+          if (
+            fetchError?.name === "AbortError"
+            || fetchError?.retryable === false
+            || NON_RETRYABLE_FETCH_ERROR_CODES.has(fetchError?.code)
+            || controller.signal.aborted
+            || attempt >= MAX_DECISION_ATTEMPTS
+          ) {
             throw fetchError;
           }
           lastError = fetchError;

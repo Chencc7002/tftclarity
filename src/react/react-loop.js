@@ -4,6 +4,7 @@ import { validateToolInput } from "../agent/tools/contracts.js";
 import { parseCompTrendDirection } from "../core/comp-trend-intent.js";
 import { itemDetailsBatchMatchesPlan } from "../domain/tft/differentiating-item-selector.js";
 import { isItemCarrierRequest } from "../domain/tft/intent-patterns.js";
+import { isBroadCompositionOverviewMention } from "../domain/tft/composition-resolution.js";
 import { itemPolicyForCategories, requestedEquipmentCategoryScope } from "../domain/tft/equipment-category-scope.js";
 import { validateReactAction } from "./react-action.js";
 import { DuplicateCallGuard } from "./duplicate-call-guard.js";
@@ -156,7 +157,9 @@ function redundantEntityConfirmationErrors(action, request, ledger) {
     ? "unit"
     : confirmation.entityType === "item"
       ? "item"
-      : "trait";
+      : confirmation.entityType === "augment"
+        ? "augment"
+        : "trait";
   const question = String(action.question ?? "");
   const mentionsConfirmed = [confirmation.inputName, candidate.name, candidate.apiName]
     .filter(Boolean)
@@ -216,8 +219,20 @@ function pendingEntityConfirmation(ledger, request = {}) {
     const labels = disambiguatedCandidateLabels(candidates, entry.value?.results);
     const names = [...new Set(labels.filter(Boolean))];
     const entityType = String(entry.value?.entityType ?? "");
-    const entityLabel = entityType === "unit" ? "英雄" : entityType === "item" ? "装备" : "羁绊";
-    const missingField = entityType === "unit" ? "unit" : entityType === "item" ? "item" : "trait";
+    const entityLabel = entityType === "unit"
+      ? "英雄"
+      : entityType === "item"
+        ? "装备"
+        : entityType === "augment"
+          ? "强化符文"
+          : "羁绊";
+    const missingField = entityType === "unit"
+      ? "unit"
+      : entityType === "item"
+        ? "item"
+        : entityType === "augment"
+          ? "augment"
+          : "trait";
     const inputName = String(pending.inputName ?? pending.normalizedName ?? "这个名称");
     const question = candidates.length === 1
       ? `“${inputName}”可能指“${names[0]}”，请确认是否是这个${entityLabel}。`
@@ -272,7 +287,9 @@ function applyRequestBoundCompositionOverview(action, request = {}) {
     /(?:解析|分析|看看|查看|盘点).{0,6}(?:今天|今日).{0,6}(?:阵容|环境)/u.test(userText)
     || /(?:今天|今日).{0,6}(?:阵容|环境).{0,6}(?:解析|分析|盘点)/u.test(userText)
   );
-  if (!requestsDailyOverview) return action;
+  const genericMentionOnly = Boolean(action.arguments?.mention)
+    && isBroadCompositionOverviewMention(action.arguments.mention);
+  if (!requestsDailyOverview && !genericMentionOnly) return action;
   const argumentsValue = { ...(action.arguments ?? {}) };
   delete argumentsValue.mention;
   return { ...action, tool: "comps_rankings", arguments: argumentsValue };

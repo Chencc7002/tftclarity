@@ -17,11 +17,23 @@ import { EvidenceLedger } from "../src/react/evidence-ledger.js";
 import { resolveRewardTableKey } from "../src/data/metatft-tables.js";
 import { compactEvidenceValueForModel } from "../src/react/compact-evidence-for-model.js";
 import { createReactDecisionProvider } from "../src/react/react-decision-provider.js";
-import { resolveCompositionMention } from "../src/domain/tft/composition-resolution.js";
-import { buildUnitCatalogFromCompsData } from "../src/data/domain-catalog.js";
+import {
+  resolveCompositionMention,
+  isBroadCompositionOverviewMention
+} from "../src/domain/tft/composition-resolution.js";
+import {
+  buildTraitCatalogFromExplorerRows,
+  buildUnitCatalogFromCompsData
+} from "../src/data/domain-catalog.js";
+import {
+  buildItemCatalogFromItemsResponse,
+  classifyItemApiName
+} from "../src/data/item-catalog.js";
+import { buildAugmentLookupDetails } from "../src/data/communitydragon-entity-details.js";
 import { createTftToolHandlers } from "../src/domain/tft/tool-handler-factory.js";
 import {
   createSmallWindowRuntime,
+  handleItemCatalogAuditRequest,
   handleReactChatRequest,
   handleRecommendRequest
 } from "../src/app/small-window-server.js";
@@ -603,4 +615,291 @@ test("absent-season champion radiant query asking which champion does not trigge
   assert.equal(statusCode, 200);
   assert.equal(payload.status, "clarification_required");
   assert.notEqual(payload.terminationReason, "unnecessary_equipment_item_clarification");
+});
+
+test("Set 19 cross-client trait & emblem synonyms resolve 编舞者, 编舞者纹章, 迅疾鼓手, and 天才纹章 (TFT_Emblem_CHANGEME)", () => {
+  assert.equal(classifyItemApiName("TFT_Emblem_CHANGEME"), "emblem");
+  assert.equal(classifyItemApiName("TFT19_Heartsteel19_Selector1"), "consumable");
+  assert.equal(classifyItemApiName("TFT19_Heartsteel19_Selector2"), "consumable");
+  assert.equal(classifyItemApiName("TFT19_MundoUnique_Contract"), "consumable");
+
+  const traits = buildTraitCatalogFromExplorerRows({
+    data: [
+      { traits: "DA_Choreographer19_2" },
+      { traits: "DA_Swiftstriker19_2" },
+      { traits: "DA_Prodigy19_2" }
+    ]
+  }, { includeSeeds: false });
+
+  const itemLookupByApiName = new Map([
+    ["DA_Choreographer19_Emblem", { apiName: "DA_Choreographer19_Emblem", name: "编舞师纹章" }],
+    ["DA_Swiftstriker19_Emblem", { apiName: "DA_Swiftstriker19_Emblem", name: "迅击鼓手纹章" }],
+    ["TFT_Emblem_CHANGEME", { apiName: "TFT_Emblem_CHANGEME", name: "天才纹章" }]
+  ]);
+  const items = buildItemCatalogFromItemsResponse({
+    data: [
+      { items: "DA_Choreographer19_Emblem" },
+      { items: "DA_Swiftstriker19_Emblem" },
+      { items: "TFT_Emblem_CHANGEME" }
+    ]
+  }, { itemLookupByApiName, includeSeeds: false });
+
+  const catalog = createCatalog({ units: [], traits, items });
+
+  const traitRes = queryEntityCatalog({
+    catalog,
+    details: { traits: new Map() },
+    input: { entityType: "trait", filters: { names: ["编舞者", "迅疾鼓手", "鼓手", "天才"] } }
+  });
+  assert.deepEqual(
+    traitRes.resolution.requests.map((r) => [r.status, r.candidates[0]?.apiName]),
+    [
+      ["resolved", "DA_Choreographer19"],
+      ["resolved", "DA_Swiftstriker19"],
+      ["resolved", "DA_Swiftstriker19"],
+      ["resolved", "DA_Prodigy19"]
+    ]
+  );
+
+  const itemRes = queryEntityCatalog({
+    catalog,
+    details: { items: new Map() },
+    input: { entityType: "item", filters: { names: ["编舞者纹章", "编舞者转", "迅疾鼓手纹章", "天才纹章", "天才转"] } }
+  });
+  assert.deepEqual(
+    itemRes.resolution.requests.map((r) => [r.status, r.candidates[0]?.apiName]),
+    [
+      ["resolved", "DA_Choreographer19_Emblem"],
+      ["resolved", "DA_Choreographer19_Emblem"],
+      ["resolved", "DA_Swiftstriker19_Emblem"],
+      ["resolved", "TFT_Emblem_CHANGEME"],
+      ["resolved", "TFT_Emblem_CHANGEME"]
+    ]
+  );
+
+  const prodigyItem = catalog.itemByApiName.get("TFT_Emblem_CHANGEME");
+  assert.equal(prodigyItem.category, "emblem");
+  assert.equal(prodigyItem.obtainable, true);
+});
+
+test("broad composition overview mentions like 金铲铲热门阵容 and 赌狗阵容 normalize to unfiltered while preserving specific mentions", async () => {
+  assert.equal(isBroadCompositionOverviewMention("金铲铲热门阵容"), true);
+  assert.equal(isBroadCompositionOverviewMention("有什么赌狗阵容推荐"), true);
+  assert.equal(isBroadCompositionOverviewMention("84阵容"), true);
+  assert.equal(isBroadCompositionOverviewMention("热门制造者"), false);
+  assert.equal(isBroadCompositionOverviewMention("编舞者阵容"), false);
+
+  const traits = buildTraitCatalogFromExplorerRows({
+    data: [{ traits: "DA_Choreographer19_4" }, { traits: "DA_Hitmaker19_2" }]
+  }, { includeSeeds: false });
+  const catalog = createCatalog({ units: [], traits, items: [] });
+
+  const rankings = {
+    candidates: [
+      {
+        compId: "cluster:choreo_ahri",
+        name: "编舞师 · 阿狸",
+        patch: "current",
+        units: [{ apiName: "DA_19_Ahri", name: "阿狸" }],
+        traits: [{ apiName: "DA_Choreographer19", filterId: "DA_Choreographer19_4", name: "编舞师", tier: 4 }],
+        coreBuilds: [],
+        stats: { games: 18000, avgPlacement: 3.85, top4Rate: 0.62, winRate: 0.17 },
+        source: { clusterId: "1901", updatedAt: "2026-12-12T00:00:00Z" }
+      },
+      {
+        compId: "cluster:hitmaker_jinx",
+        name: "离子火花 · 金克丝",
+        patch: "current",
+        units: [{ apiName: "DA_Jinx19", name: "金克丝" }],
+        traits: [{ apiName: "DA_Hitmaker19", filterId: "DA_Hitmaker19_2", name: "音乐制作人", tier: 2 }],
+        coreBuilds: [],
+        stats: { games: 24000, avgPlacement: 3.91, top4Rate: 0.6, winRate: 0.15 },
+        source: { clusterId: "1902", updatedAt: "2026-12-12T00:00:00Z" }
+      }
+    ],
+    source: { updatedAt: "2026-12-12T00:00:00Z" },
+    warnings: []
+  };
+
+  const unfiltered = resolveCompositionMention(rankings, { mention: "金铲铲热门阵容", catalog });
+  assert.equal(unfiltered.resolution.status, "unfiltered");
+  assert.equal(unfiltered.results.length, 2);
+
+  const clientPrefixedChoreo = resolveCompositionMention(rankings, { mention: "金铲铲之战编舞者阵容", catalog });
+  assert.equal(clientPrefixedChoreo.resolution.status, "resolved");
+  assert.equal(clientPrefixedChoreo.results[0].compositionRef.compId, "cluster:choreo_ahri");
+
+  const hitmaker = resolveCompositionMention(rankings, { mention: "热门制造者", catalog });
+  assert.equal(hitmaker.resolution.status, "resolved");
+  assert.equal(hitmaker.results[0].compositionRef.compId, "cluster:hitmaker_jinx");
+
+  let capturedRankingsInput = null;
+  let step = 0;
+  const runtime = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    reactToolHandlers: {
+      comps_rankings: async (input) => {
+        capturedRankingsInput = input;
+        return unfiltered;
+      }
+    },
+    reactDecisionProvider: async (req) => {
+      step += 1;
+      if (step === 1) {
+        return {
+          schemaVersion: "react-action.v1",
+          type: "call_tool",
+          tool: "comps_rankings",
+          arguments: { mention: "金铲铲热门阵容" },
+          purposeCode: "retrieve_current_statistics"
+        };
+      }
+      const evId = req.state.evidence[0]?.evidenceId;
+      return {
+        schemaVersion: "react-action.v1",
+        type: "finish",
+        reasonCode: "sufficient_evidence",
+        evidenceIds: [evId],
+        answer: "当前热门阵容包括编舞师 · 阿狸（样本 18000）与离子火花 · 金克丝（样本 24000）。"
+      };
+    }
+  });
+  const chatRes = await handleReactChatRequest({
+    input: "金铲铲热门阵容",
+    seasonContextId: "set19-live",
+    locale: "zh-CN"
+  }, runtime);
+  assert.equal(chatRes.statusCode, 200);
+  assert.equal(chatRes.payload.status, "completed");
+  assert.deepEqual(capturedRankingsInput, {});
+});
+
+test("createReactDecisionProvider normalizes inert sibling keys, finish message alias, non-enum finish reasonCode, and trailing JSON commas without burning a retry", async () => {
+  let calls = 0;
+  const provider = createReactDecisionProvider({
+    endpoint: "https://example.test/chat/completions",
+    model: "doubao-seed-2-0-mini-260428",
+    fetchImpl: async () => {
+      calls += 1;
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{
+            message: {
+              content: '```json\n{"action":"finish","tool":"","arguments":{},"missingFields":[],"message":"当前编舞师·阿狸胜率最高。","evidenceIds":"ev-1","reasonCode":"completed",}\n```'
+            }
+          }]
+        })
+      };
+    }
+  });
+  const result = await provider({
+    state: { question: "编舞者胜率最高的阵容是什么", transcript: [] },
+    toolCatalog: [{ name: "comps_rankings", inputSchema: { type: "object" } }]
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(result.action, {
+    schemaVersion: "react-action.v1",
+    type: "finish",
+    answer: "当前编舞师·阿狸胜率最高。",
+    evidenceIds: ["ev-1"],
+    reasonCode: "sufficient_evidence"
+  });
+});
+
+test("entity_catalog_query supports entityType=augment for official Set 19 augment lookup and partial evidence rendering", async () => {
+  const augments = buildAugmentLookupDetails([
+    {
+      apiName: "DA_19_Augment_PyramidScheme",
+      name: "金字塔骗局",
+      en_name: "Pyramid Scheme",
+      rarity: 2,
+      desc: "立即获得 @Gold@ 金币；每次升级额外获得 @BonusGold@ 金币。",
+      effects: { Gold: 12, BonusGold: 4 }
+    },
+    {
+      apiName: "DA_19_Augment_Zhonyas",
+      name: "金身",
+      en_name: "What Doesn't Kill You",
+      rarity: "Gold",
+      desc: "获得 1 件中娅悖论。"
+    }
+  ]);
+  const catalog = createCatalog({ units: [], traits: [], items: [] });
+  const queried = queryEntityCatalog({
+    catalog,
+    details: { augments },
+    input: { entityType: "augment", filters: { names: ["金字塔骗局", "金身海克斯"] } }
+  });
+  assert.equal(queried.total, 2);
+  assert.deepEqual(
+    queried.resolution.requests.map((r) => [r.status, r.candidates[0]?.apiName]),
+    [
+      ["resolved", "DA_19_Augment_PyramidScheme"],
+      ["resolved", "DA_19_Augment_Zhonyas"]
+    ]
+  );
+  const pyramid = queried.results.find((r) => r.apiName === "DA_19_Augment_PyramidScheme");
+  assert.equal(pyramid.tierLabel, "黄金");
+  assert.equal(pyramid.description, "立即获得 12 金币；每次升级额外获得 4 金币。");
+
+  const ledger = new EvidenceLedger({
+    now: () => Date.parse("2026-12-12T00:00:00Z"),
+    validate: () => ({ valid: true, errors: [] })
+  });
+  const added = ledger.add({
+    toolResult: {
+      toolCallId: "tc-aug",
+      toolName: "entity_catalog_query",
+      value: queried,
+      metadata: { source: "official_tft_catalog", updatedAt: queried.updatedAt }
+    }
+  });
+  const partial = buildPartialEvidenceAnswer(ledger.snapshot().entries);
+  assert.match(partial.answer, /金字塔骗局（黄金强化符文）：立即获得 12 金币/);
+  assert.doesNotMatch(partial.answer, /缺少回答所需的详细资料/);
+
+  const finishValidation = validateFinishAction({
+    type: "finish",
+    reasonCode: "sufficient_evidence",
+    answer: "金字塔骗局是黄金强化符文：立即获得 12 金币，每次升级额外获得 4 金币。",
+    evidenceIds: [added.entry.evidenceId]
+  }, ledger, { seasonContextId: "set19-live" });
+  assert.equal(finishValidation.valid, true, JSON.stringify(finishValidation.errors));
+});
+
+test("handleItemCatalogAuditRequest merges Set 19 lookup item details and marks warning-free remote+set_lookup as fresh", async () => {
+  const freshNow = new Date().toISOString();
+  const lookupPayload = {
+    _metadata: { set: "TFTSet19", patch: "19.1", release: "19.1", generated: freshNow },
+    units: [{ apiName: "DA_19_Ahri", name: "阿狸", cost: 4, shopUnit: true, traits: ["编舞师"] }],
+    traits: [{ apiName: "DA_Choreographer19", name: "编舞师", desc: "获得法强", effects: [{ minUnits: 2, desc: "+20", style: 1 }] }],
+    items: [
+      { apiName: "TFT_Emblem_CHANGEME", name: "天才纹章", desc: "携带者获得天才羁绊。", composition: [] },
+      { apiName: "DA_Artifact_SnipersFocus", name: "狙击手的专注", desc: "+2攻击距离，每格距离提供9%伤害增幅。", composition: [] }
+    ]
+  };
+
+  const runtime = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    fetchItems: true,
+    officialItemDetails: new Map(),
+    catalogMetaTFTClient: {
+      getItems: async () => ({ data: [{ items: "TFT_Emblem_CHANGEME" }, { items: "DA_Artifact_SnipersFocus" }] }),
+      getUnitsUnique: async () => ({ data: [{ units_unique: "DA_19_Ahri-1", count: 100 }] }),
+      getTraits: async () => ({ data: [{ traits: "DA_Choreographer19_2" }] })
+    },
+    compsClient: {
+      getLatestClusterInfo: async () => ({}),
+      getCompOptions: async () => ([]),
+      getCompBuilds: async () => ([]),
+      getSetLookup: async () => lookupPayload
+    }
+  });
+
+  const audit = await handleItemCatalogAuditRequest(runtime, { seasonContextId: "set19-live" });
+  assert.equal(audit.ok, true);
+  assert.equal(audit.report.catalog.source, "remote+set_lookup");
+  assert.equal(audit.report.catalog.status, "fresh");
+  assert.equal(audit.summary.withIssues, 0, JSON.stringify(audit.report.records));
 });

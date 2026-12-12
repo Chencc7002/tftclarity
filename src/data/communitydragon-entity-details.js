@@ -1,4 +1,5 @@
 import { normalizeTraitStyle } from "./trait-style.js";
+import { augmentAliasOverrideByApiName } from "./augment-alias-overrides.js";
 
 export const COMMUNITYDRAGON_PBE_TEAMPLANNER_URL =
   "https://raw.communitydragon.org/pbe/plugins/rcp-be-lol-game-data/global/zh_cn/v1/tftchampions-teamplanner.json";
@@ -96,6 +97,19 @@ function curveValue(lookup, row, column = null) {
   return compact(values.map((entry) => formatConstant(entry))).join("/");
 }
 
+function lookupEffectConstant(lookup, name) {
+  if (!lookup || !name) return null;
+  const pools = [lookup.effects, lookup.variables, lookup.constants];
+  for (const pool of pools) {
+    if (!pool || typeof pool !== "object" || Array.isArray(pool)) continue;
+    if (Object.hasOwn(pool, name)) return finite(pool[name]);
+    const lower = name.toLowerCase();
+    const matchedKey = Object.keys(pool).find((k) => k.toLowerCase() === lower);
+    if (matchedKey) return finite(pool[matchedKey]);
+  }
+  return null;
+}
+
 function renderLookupText(value, lookup) {
   return String(value ?? "")
     .replace(/<TFTAttribute\b[^>]*attributeID="([^"]+)"[^>]*\/?\s*>/gi, (_match, id) => {
@@ -114,10 +128,19 @@ function renderLookupText(value, lookup) {
       if (number !== null && /percent/i.test(format)) return `${formatConstant(number * 100)}%`;
       return raw ?? "?";
     })
+    .replace(/@([A-Za-z0-9_]+)(?:\*([0-9.]+))?@/g, (_match, name, multiplier) => {
+      const constant = lookupEffectConstant(lookup, name);
+      if (constant === null) return "?";
+      return formatConstant(constant, multiplier ? Number(multiplier) : 1);
+    })
+    .replace(/%i:scaleAS%/gi, "攻击速度")
+    .replace(/%i:scaleAD%/gi, "攻击力")
+    .replace(/%i:scaleAP%/gi, "法术强度")
     .replace(/<br\s*\/?\s*>/gi, "\n")
     .replace(/<[^>]+>/g, "")
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
+    .replace(/%{2,}/g, "%")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -271,6 +294,50 @@ function renderLookupStatLine(statLine, lookup) {
   return parts.join("、");
 }
 
+const AUGMENT_RARITY_LABELS = Object.freeze({
+  silver: "白银",
+  gold: "黄金",
+  prismatic: "棱彩"
+});
+
+function normalizeAugmentRarity(value) {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  if (normalized === "3" || /prismatic|orange|彩色|棱彩/u.test(normalized)) return "prismatic";
+  if (normalized === "2" || /gold|金色|黄金/u.test(normalized)) return "gold";
+  if (normalized === "1" || /silver|银色|白银/u.test(normalized)) return "silver";
+  return "unknown";
+}
+
+export function buildAugmentLookupDetails(augmentRows = [], source = null) {
+  const augments = new Map();
+  if (!Array.isArray(augmentRows)) return augments;
+  for (const row of augmentRows) {
+    const apiName = String(row?.apiName ?? "").trim();
+    if (!apiName || row?.disabled === true) continue;
+    const override = augmentAliasOverrideByApiName.get(apiName);
+    const rarity = normalizeAugmentRarity(row?.rarity ?? row?.tier);
+    const description = renderLookupText(row?.desc ?? row?.description, row) || null;
+    const name = String(override?.zhName ?? row?.name ?? row?.en_name ?? apiName).trim();
+    augments.set(apiName, {
+      apiName,
+      name,
+      enName: row?.en_name ? String(row.en_name).trim() : null,
+      aliases: compact([
+        name,
+        row?.name,
+        row?.en_name,
+        ...(override?.aliases ?? [])
+      ]),
+      rarity,
+      tierLabel: AUGMENT_RARITY_LABELS[rarity] ?? null,
+      description,
+      tags: Array.isArray(row?.tags) ? row.tags.map(String) : [],
+      ...(source ? { source } : {})
+    });
+  }
+  return augments;
+}
+
 export function buildPbeLookupDetails(lookup, { tftSet, locale, channel = "pbe", assetResolver }) {
   const metadata = lookup?._metadata;
   const requirePbePatch = channel === "pbe";
@@ -347,7 +414,8 @@ export function buildPbeLookupDetails(lookup, { tftSet, locale, channel = "pbe",
       description: renderLookupText(row.desc, row),
       resourceType: row.resourceType ?? null
     }]));
-  return { units, traits, items, encounters, roles, meta: source };
+  const augments = buildAugmentLookupDetails(lookup.augments, source);
+  return { units, traits, items, augments, encounters, roles, meta: source };
 }
 
 export function buildCommunityDragonEntityDetails(payloads = {}, options = {}) {
@@ -405,9 +473,11 @@ export function buildCommunityDragonEntityDetails(payloads = {}, options = {}) {
     });
   }
 
+  const augments = buildAugmentLookupDetails(lookupPayload.augments, source);
   return {
     units,
     traits,
+    ...(augments.size ? { augments } : {}),
     meta: source
   };
 }

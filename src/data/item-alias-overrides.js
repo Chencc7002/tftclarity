@@ -738,7 +738,7 @@ export const ITEM_ALIAS_OVERRIDES = [
   {
     apiName: "TFT_Item_Artifact_CappaJuice",
     shortName: "Cappa Juice",
-    aliases: ["Cappa Juice", "cappa juice", "cappajuice"],
+    aliases: ["帽子饮品", "帽子果汁", "Cappa Juice", "cappa juice", "cappajuice"],
     confidence: 1,
     source: "riot_tft_patch_notes_en"
   },
@@ -805,6 +805,30 @@ export const ITEM_ALIAS_OVERRIDES = [
     aliases: ["大亨甲", "大亨之铠", "moguls mail", "mogul's mail"],
     confidence: 1,
     source: "manual"
+  },
+  {
+    apiName: "TFT_Emblem_CHANGEME",
+    zhName: "天才纹章",
+    shortName: "天才纹章",
+    aliases: ["天才纹章", "天才转", "天才转职", "天才徽章", "神童纹章", "神童转", "神童转职", "DA_Prodigy19_Emblem", "Prodigy Emblem", "prodigy emblem"],
+    confidence: 1,
+    source: "set19_live_official_lookup"
+  },
+  {
+    apiName: "DA_Artifact_SnipersFocus",
+    zhName: "狙击手的专注",
+    shortName: "狙击手的专注",
+    aliases: ["狙击手的专注", "狙击", "狙击手", "sniper's focus", "snipers focus"],
+    confidence: 1,
+    source: "set19_live_official_lookup"
+  },
+  {
+    apiName: "DA_Artifact_HorizonFocus",
+    zhName: "视界专注",
+    shortName: "视界专注",
+    aliases: ["视界专注", "视界", "horizon focus"],
+    confidence: 1,
+    source: "set19_live_official_lookup"
   }
 ];
 

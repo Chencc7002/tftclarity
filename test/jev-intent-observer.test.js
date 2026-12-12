@@ -270,7 +270,7 @@ test("ReAct control falls back unchanged when Jev confidence is below the gate",
       decisionState = structuredClone(request.state);
       return { schemaVersion: "react-action.v1", type: "finish", answer: "回退回答", evidenceIds: [], reasonCode: "direct_answer" };
     } });
-  const result = await handleReactChatRequest({ input: "你好", locale: "zh-CN",
+  const result = await handleReactChatRequest({ input: "找一个云顶教学视频", locale: "zh-CN",
     seasonContextId: DEFAULT_SEASON_CONTEXT_ID }, runtime);
   assert.equal(result.payload.answer, "回退回答");
   assert.equal(Object.hasOwn(decisionState, "intentAdvisory"), false);

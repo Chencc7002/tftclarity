@@ -891,6 +891,237 @@ const TRAIT_ALIAS_DEFINITIONS = [
     aliases: ["野猪", "观星野猪", "野猪观星", "stargazer_wolf", "stargazer wolf"],
     confidence: 1,
     source: "set17_verified_stargazer_mapping"
+  },
+  {
+    apiName: "DA_Choreographer19",
+    zhName: "编舞师",
+    aliases: ["编舞师", "编舞者", "编舞", "choreographer"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Swiftstriker19",
+    zhName: "迅击鼓手",
+    aliases: ["迅击鼓手", "迅疾鼓手", "鼓手", "迅击", "迅疾", "swiftstriker"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Illbeats19",
+    zhName: "大触打击乐",
+    aliases: ["大触打击乐", "大触", "打击乐", "illbeats"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_IllBeats19",
+    zhName: "大触打击乐",
+    aliases: ["大触打击乐", "大触", "打击乐", "illbeats"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_EDM19",
+    zhName: "电子舞曲",
+    aliases: ["电子舞曲", "电音", "电子音乐", "edm"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_GlitterBomb19",
+    zhName: "高能流行",
+    aliases: ["高能流行", "高能", "超流行", "hyperpop", "glitterbomb", "glitter bomb"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Virtuosos19",
+    zhName: "古典乐",
+    aliases: ["古典乐", "古典", "古典音乐", "virtuosos"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Heavenscale19",
+    zhName: "国风",
+    aliases: ["国风", "heavenscale"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_OceanSong19",
+    zhName: "海之歌",
+    aliases: ["海之歌", "海洋之歌", "oceansong", "ocean song"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Oceansong19",
+    zhName: "海之歌",
+    aliases: ["海之歌", "海洋之歌", "oceansong", "ocean song"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Jazz19",
+    zhName: "爵士乐",
+    aliases: ["爵士乐", "爵士", "jazz"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Pentakill19",
+    zhName: "五杀乐队",
+    aliases: ["五杀乐队", "五杀", "五杀摇滚", "pentakill"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Heartsteel19",
+    zhName: "心之钢",
+    aliases: ["心之钢", "心钢", "heartsteel"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_DemonVision19",
+    zhName: "摇滚恶魔",
+    aliases: ["摇滚恶魔", "恶魔摇滚", "demonvision", "demon vision"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_TrueDamage19",
+    zhName: "真实伤害",
+    aliases: ["真实伤害", "真伤", "truedamage", "true damage"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_KDA19",
+    zhName: "K/DA",
+    aliases: ["K/DA", "KDA", "kda"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_RnB19",
+    zhName: "R&B",
+    aliases: ["R&B", "RNB", "节奏布鲁斯", "rnb"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Encore19",
+    zhName: "安可",
+    aliases: ["安可", "返场", "encore"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Arcanist19",
+    zhName: "法师",
+    aliases: ["法师", "奥术师", "arcanist"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Renegade19",
+    zhName: "非主流",
+    aliases: ["非主流", "叛逆者", "renegade"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Collab19",
+    zhName: "合奏",
+    aliases: ["合奏", "collab"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Bodyguard19",
+    zhName: "护卫",
+    aliases: ["护卫", "保镖", "bodyguard"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Trickshot19",
+    zhName: "花式射手",
+    aliases: ["花式射手", "弹射射手", "花式", "trickshot"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Manager19",
+    zhName: "经纪人",
+    aliases: ["经纪人", "主理人", "manager"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Prodigy19",
+    zhName: "天才",
+    aliases: ["天才", "神童", "prodigy"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Mosher19",
+    zhName: "舞者",
+    aliases: ["舞者", "狂舞手", "舞池狂徒", "mosher"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Hitmaker19",
+    zhName: "音乐制作人",
+    aliases: ["音乐制作人", "制作人", "热门制造者", "hitmaker"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Frontman19",
+    zhName: "主唱",
+    aliases: ["主唱", "台柱", "frontman"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Juggernaut19",
+    zhName: "主宰",
+    aliases: ["主宰", "重装主宰", "juggernaut"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_IonicSpark19",
+    zhName: "离子火花",
+    aliases: ["离子火花", "ionicspark", "ionic spark"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_MissFortune19_UniqueTrait",
+    zhName: "8比特音乐",
+    aliases: ["8比特音乐", "8比特", "8bit", "eightbit"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Seraphine19_IndieTrait",
+    zhName: "独立音乐人",
+    aliases: ["独立音乐人", "独立音乐", "indie"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
+  },
+  {
+    apiName: "DA_Garen19_UniqueTrait",
+    zhName: "合成器浪潮",
+    aliases: ["合成器浪潮", "合成器", "synthwave"],
+    confidence: 1,
+    source: "set19_live_trait_aliases"
   }
 ];
 

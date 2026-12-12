@@ -137,6 +137,17 @@ export function partialEvidenceSummary(entries = []) {
   }
   // Name resolution is useful only as a limited finding, never as performance evidence.
   if (!findings.length && current.every((entry) => entry.toolName === "entity_catalog_query" || entry.value?.status === "not_found")) for (const entry of current.filter((entry) => entry.toolName === "entity_catalog_query")) {
+    if (entry.value?.entityType === "augment" && list(entry.value?.results).length) {
+      const augmentRows = list(entry.value.results);
+      for (const row of augmentRows.slice(0, 5)) {
+        const label = name(row);
+        const tier = text(row?.tierLabel) ? `（${text(row.tierLabel)}强化符文）` : "";
+        const desc = text(row?.description);
+        if (label && desc) add(entry, `${label}${tier}：${desc}`);
+        else if (label) add(entry, `已确认强化符文：${label}${tier}。`);
+      }
+      continue;
+    }
     const resolved = list(entry.value?.resolution?.requests)
       .filter((row) => row.status === "resolved" && row.candidates?.length === 1)
       .map((row) => name(row.candidates[0])).filter(Boolean);

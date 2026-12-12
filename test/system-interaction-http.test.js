@@ -5,6 +5,7 @@ import {
   MemoryCacheStore,
   createCatalog
 } from "../src/index.js";
+import { DEFAULT_SEASON_CONTEXT_ID } from "../src/season/season-context.js";
 import {
   createSmallWindowRuntime,
   handleRecommendRequest,
@@ -150,7 +151,7 @@ test("HTTP /api/recommend returns every deterministic system interaction without
       assert.equal("evidenceBundle" in payload, false, input);
       assert.equal("knowledgeEvidence" in payload, false, input);
       assert.equal(payload.run.toolCallCount, 0, input);
-      assert.equal(payload.seasonContext.id, "set18-live", input);
+      assert.equal(payload.seasonContext.id, DEFAULT_SEASON_CONTEXT_ID, input);
     }
     assert.deepEqual(calls, {
       metatft: 0,

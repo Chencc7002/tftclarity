@@ -17,6 +17,7 @@ import {
   registerPersonalAccount,
   poolQueryOptions
 } from "../services/opgg/api-router.mjs";
+import { DEFAULT_SEASON_CONTEXT_ID } from "../src/season/season-context.js";
 
 function responseCapture() {
   return {
@@ -127,7 +128,7 @@ test("NA account registration uses MetaTFT live history instead of OP.GG", async
         assert.equal(name, "list_matches");
         assert.deepEqual(
           { environment: input.environment, season: input.season, verificationMode: input.verificationMode },
-          { environment: "live", season: "set18-live", verificationMode: "provider" }
+          { environment: "live", season: DEFAULT_SEASON_CONTEXT_ID, verificationMode: "provider" }
         );
         return {
           returnedCount: 1,
@@ -262,7 +263,7 @@ test("refresh updates personal accounts and every owned Pool member without cros
   assert.equal(playerMatchClosed, 1);
   assert.equal(playerMatchCalls, 3);
   assert.deepEqual(observedRoutes.toSorted((a, b) => a.gameName.localeCompare(b.gameName)), [
-    { gameName: "NaUser", environment: "live", season: "set18-live" },
+    { gameName: "NaUser", environment: "live", season: DEFAULT_SEASON_CONTEXT_ID },
     { gameName: "PbeUser", environment: "pbe", season: "set19-pbe" },
     { gameName: "PoolUser", environment: "pbe", season: "set19-pbe" }
   ]);

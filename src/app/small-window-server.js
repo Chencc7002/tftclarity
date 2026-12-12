@@ -42,7 +42,11 @@ import { currentDeadlineEvidence } from "../react/deadline-evidence.js";
 import { currentOfficialItemRetrieval } from "../agent/official-item-evidence.js";
 import { createTransportRetryQuotaReservation } from "../access/transport-retry-quota.js";
 import { augmentAliasOverrideByApiName } from "../data/augment-alias-overrides.js";
-import { buildPbeLookupDetails, fetchCommunityDragonEntityDetails } from "../data/communitydragon-entity-details.js";
+import {
+  buildAugmentLookupDetails,
+  buildPbeLookupDetails,
+  fetchCommunityDragonEntityDetails
+} from "../data/communitydragon-entity-details.js";
 import { fetchMetaTftTables } from "../data/metatft-tables.js";
 import { resolveTraitStyle } from "../data/trait-style.js";
 import { createOpggApiRouter } from "../../services/opgg/api-router.mjs";
@@ -5456,9 +5460,11 @@ export async function loadRuntimeCatalog(runtime, preferences = {}) {
         runtime.catalogMetaTFTClient.getUnitsUnique(explorerParams, catalogRequestOptions),
         runtime.catalogMetaTFTClient.getTraits(explorerParams, catalogRequestOptions),
         runtime.compsClient.getLatestClusterInfo(compsParams, catalogRequestOptions),
-        isPbeQueue ? Promise.resolve([]) : runtime.compsClient.getCompOptions(compsParams),
+        isPbeQueue
+          ? Promise.resolve([])
+          : runtime.compsClient.getCompOptions(compsParams, ...(catalogRequestTimeoutMs ? [catalogRequestOptions] : [])),
         !isPbeQueue && typeof runtime.compsClient.getCompBuilds === "function"
-          ? runtime.compsClient.getCompBuilds(compsParams)
+          ? runtime.compsClient.getCompBuilds(compsParams, ...(catalogRequestTimeoutMs ? [catalogRequestOptions] : []))
           : Promise.resolve([]),
         setLookupRequest,
         communityDragonDetailsRequest
@@ -8054,9 +8060,24 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
         if (fullyResolved) return { ...immediateResult, scope: { seasonContextId: seasonContext.id, patch: seasonContext.currentPatch ?? seasonContext.effectivePatch ?? "current" } };
       }
       const loaded = await resources();
-      const details = loaded.entityDetails ?? await loadOfficialEntityDetails(runtime, {
+      let details = loaded.entityDetails ?? await loadOfficialEntityDetails(runtime, {
         signal: toolContext.signal
       });
+      if (input?.entityType === "augment" && !details?.augments?.size && seasonContext?.source?.tftSet) {
+        try {
+          const augChannel = seasonContext.environment === "pbe" ? "pbe" : "latest";
+          const augResponse = await loadCachedAugmentLookup(runtime, seasonContext.source.tftSet, "zh_cn", augChannel);
+          const augContent = augResponse?.content?.content ?? augResponse?.content ?? augResponse ?? {};
+          if (Array.isArray(augContent?.augments) && augContent.augments.length) {
+            details = {
+              ...(details ?? {}),
+              augments: buildAugmentLookupDetails(augContent.augments)
+            };
+          }
+        } catch {
+          // Retain existing catalog details when remote augment lookup is unavailable.
+        }
+      }
       toolContext.signal?.throwIfAborted?.();
       const catalogResult = queryEntityCatalog({
         catalog: loaded.catalog,
@@ -12039,13 +12060,29 @@ export async function handleItemCatalogAuditRequest(runtime, options = {}) {
       error: error.message
     };
   }
+  if (usesMetaTftLookupDetails(seasonContext) && entry.entityDetails?.items instanceof Map) {
+    const mergedDetails = new Map(entry.entityDetails.items);
+    for (const [apiName, officialDetail] of details.entries()) {
+      mergedDetails.set(apiName, officialDetail);
+    }
+    details = mergedDetails;
+    if (detailsState.status === "error" && mergedDetails.size > 0) {
+      detailsState = {
+        status: "fresh",
+        cache: "loaded",
+        source: entry.entityDetails.items.meta?.sourceUrl ?? "metatft_set_lookup",
+        updatedAt: entry.entityDetails.items.meta?.updatedAt ?? null
+      };
+    }
+  }
   const itemMemory = entry.itemCatalogMemory ?? {};
   const catalogSource = itemMemory.source ?? (runtime.catalog ? "injected" : "seed");
-  const catalogStatus = catalogSource === "remote" || catalogSource === "injected"
-    ? "fresh"
-    : catalogSource === "persistent"
-      ? "fallback"
-      : "fallback";
+  const isFreshRemoteCatalog = (
+    catalogSource === "remote"
+    || catalogSource === "remote+set_lookup"
+    || catalogSource === "injected"
+  ) && !entry.warning;
+  const catalogStatus = isFreshRemoteCatalog ? "fresh" : "fallback";
   const report = buildItemCatalogAudit(entry.catalog, details, {
     patch: preferences.patch ?? "current",
     catalogState: {

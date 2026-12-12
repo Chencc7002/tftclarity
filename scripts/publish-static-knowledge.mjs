@@ -4,6 +4,7 @@ import { SQLiteSemanticDocumentStore } from "../src/retrieval/semantic-document-
 import { createEmbeddingProviderFromConfig, resolveEmbeddingProviderConfig } from "../src/llm/embedding-provider.js";
 import { buildOfficialPatchSemanticDocuments } from "../src/knowledge/official-patch-knowledge.js";
 import { buildUserStrategySemanticDocuments } from "../src/knowledge/user-strategy-knowledge.js";
+import { DEFAULT_SEASON_CONTEXT_ID } from "../src/season/season-context.js";
 import { publishStaticKnowledge, inspectStaticKnowledge } from "../src/knowledge/static-knowledge-release.js";
 
 loadLocalEnvironment();
@@ -13,8 +14,9 @@ for (const arg of process.argv.slice(2)) {
   if (!match || Object.hasOwn(args, match[1])) throw new Error(`Invalid/duplicate argument: ${arg}`);
   args[match[1]] = match[2];
 }
+if (args.season === "default") args.season = DEFAULT_SEASON_CONTEXT_ID;
 if (!args.season || !["audit", "shadow", "publish"].includes(args.mode)) {
-  throw new Error("Required: --season=set18-live --mode=audit|shadow|publish (default is never a write)");
+  throw new Error(`Required: --season=${DEFAULT_SEASON_CONTEXT_ID} --mode=audit|shadow|publish (default is never a write)`);
 }
 const config = resolveEmbeddingProviderConfig({}, process.env);
 if (args.model && config.model !== args.model) throw new Error("Configured embedding model does not match the release model");

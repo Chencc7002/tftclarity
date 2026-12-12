@@ -483,8 +483,22 @@ class FakeSQLiteDatabase {
     }
 
     if (/FROM feedback_events/i.test(sql)) {
-      const rows = [...this.tables.feedback_events.values()].sort((a, b) => b.id - a.id);
-      const limit = params[0] ?? rows.length;
+      let rows = [...this.tables.feedback_events.values()];
+      let cursor = 0;
+      if (/season_context_id = \?/i.test(sql)) {
+        rows = rows.filter((row) => row.season_context_id === params[cursor]);
+        cursor += 1;
+      }
+      if (/feedback_type = \?/i.test(sql)) {
+        rows = rows.filter((row) => row.feedback_type === params[cursor]);
+        cursor += 1;
+      }
+      if (/status = \?/i.test(sql)) {
+        rows = rows.filter((row) => row.status === params[cursor]);
+        cursor += 1;
+      }
+      rows.sort((a, b) => b.id - a.id);
+      const limit = params[cursor] ?? rows.length;
       return rows.slice(0, limit);
     }
 
