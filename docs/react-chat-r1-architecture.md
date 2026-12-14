@@ -1,217 +1,69 @@
-# Phase R1 — Independent ReAct Chat
+# 独立 ReAct 对话与 Conversation Bridge 架构
 
-## Product boundary
+## 路径边界
 
-R1 adds an experimental chat path without changing QuickTask behavior:
+系统将快捷结构化任务与自由多步对话严格隔离为两条独立执行路径：
 
 ```text
-QuickTask -> /api/recommend/stream -> deterministic query path
-Free chat experiment -> /api/react-chat/stream -> bounded ReAct path
+QuickTask -> /api/recommend/stream -> 确定性结构化查询路径
+Free chat -> /api/react-chat/stream -> 受控 ReAct Agent 路径
 ```
 
-The ReAct endpoint has no fallback to `recommendForInput`, `TakeoverController`,
-`RetrievalPlan`, or `ExecutionPlanExecutor`. It reuses `AgentRuntime`,
-`ToolRegistry`, `ToolExecutor`, and the shared single-tool evidence validator.
+`/api/react-chat/stream` 不回退到 `recommendForInput`、`TakeoverController`、`RetrievalPlan` 或 `ExecutionPlanExecutor`；它复用 `AgentRuntime`、`ToolRegistry`、`ToolExecutor` 与统一的单工具 Evidence 校验器。
 
-## 会话数值追问
+全站默认面向《云顶之弈》（PC Teamfight Tactics）当前激活赛季（由服务端 `seasonContextId` 锁定，当前正式服为 `set19-live`）。对话层不向用户反问赛季、版本号或游戏客户端（不区分端游与手游），所有阵容、装备、羁绊、强化符文、概率奖励表与运营问题均直接在当前锁定的云顶之弈赛季上下文中检索作答。
 
-对上一轮指定装备表现数值的简短评价（例如“3.91其实很差了吧”），服务端核对同一会话、访客和赛季的上一条查询记录。数值须同时出现在已展示的回答和已引用、通过完整性校验的目标装备统计中，等值小数按同一数值匹配。单独改星级时可沿用经本赛季目录确认的英雄和目标装备，由工具查询新星级的数据。
+## 会话数值追问与英雄形态继承
 
-继续问“为什么说羊刀偏弱”时可引用同一目标装备的原始证据。若上一条是对统计的解读，服务端通过引用记录回到原始查询，再检查归属和完整性。对比数据完整时，ReAct 直接用同一分类、同一指标的装备行生成回答并校验引用。单英雄装备排名之后追问核心出装时，已确认的英雄须仍在本赛季目录内，完整出装由本轮工具查询。
+对上一轮指定装备表现数值的简短评价（例如“3.91其实很差了吧”），服务端核对同一会话、访客和赛季的上一条查询记录。数值须同时出现在已展示的回答和已引用、通过完整性校验的目标装备统计中，等值小数按同一数值匹配。单独修改星级时沿用经本赛季目录确认的英雄和目标装备，由工具重新查询新星级统计。
 
-`TFT_AGENT_SESSION_METRIC_REVIEW_MODE` 默认 `shadow`，仅在匹配时记录 `sessionMetricReview`。`enforce` 启用装备追问复用，`off` 关闭。
+继续追问“为什么说羊刀偏弱”时可引用同一目标装备的原始证据；对比数据完整时，ReAct 直接基于同一分类、同一指标的装备行生成回答并校验引用。单英雄装备排名之后追问核心出装时，已确认的英雄须仍在本赛季目录内，完整出装由本轮工具查询。`TFT_AGENT_SESSION_METRIC_REVIEW_MODE` 支持 `off`、`shadow`（默认）和 `enforce`。
 
-## Action protocol
+Set 19 的阿卡丽存在真实伤害与 K/DA 两个独立英雄 ID。自由聊天优先使用用户本轮指定的形态；继续上一轮单英雄出装操作时，可从同访客、会话、赛季且通过完整性校验的结果继承形态并由本轮目录工具核实。未指明形态时展示两个可点击候选供用户一次确认。`TFT_AGENT_AKALI_VARIANT_MODE` 支持 `off`、`shadow`（默认）和 `enforce`。
 
-S19 PBE 的阿卡丽有真实伤害与 K/DA 两个独立英雄 ID。自由聊天优先使用用户本轮指定的形态。用户继续上一轮出装操作时，可以从同访客、会话、赛季且通过完整性校验的单英雄结果取得形态，并由本轮目录工具核实。候选选择按 ID 绑定，引用文本仅提供语境。未指明形态时显示两个不同的选项。`TFT_AGENT_AKALI_VARIANT_MODE` 支持 `off`、`shadow`（默认）和 `enforce`。
+## 动作协议与安全边界
 
-The model can emit one `react-action.v1` action per decision:
+决策模型每步只能输出一个 `react-action.v1` JSON 动作：
 
 - `call_tool`
 - `ask_user`
 - `finish`
 
-There is no intermediate `respond` action. User-visible progress comes from
-versioned stream events, not from hidden model reasoning.
+决策提供方（`src/react/react-decision-provider.js`）在进入严格 Schema 校验前仅做零权限确定性结构归一（补齐默认 `schemaVersion`、裁剪模型附带的非契约说明字段、归一合法文本别名与无特权 `reasonCode`），从不编造工具名、工具参数或 `evidenceIds`。
 
-R1 uses progress-based safety. Tool-call count is recorded for observability but
-has no completion limit. The hard controls are a 30-second wall-clock deadline,
-per-tool timeouts, canonical duplicate-call rejection, failure circuit breakers,
-and termination on the third consecutive decision without new evidence, a
-material WorkingState change, or a deliverable result. A 24-decision
-`runaway_loop_fuse` remains only as the last emergency guard; it is not a normal
-planning budget.
+运行期采用进展式安全控制：
 
-Acceptance must not fail because `actualToolCalls` exceeds a fixed number.
-Instead it records `actualToolCalls`, unique fingerprints, blocked duplicates,
-progress decisions, no-progress streaks, failures, wall-clock time, and the
-termination reason. A no-progress or failure-circuit stop returns an explicit
-user-visible limitation and preserves safe partial evidence when available.
+- 单次运行 30 秒墙钟超时（启用 `reactDeadlineRecovery` 时，超时前若已取得经校验的当前赛季证据，自动回退为部分证据可验证摘要而非空白报错）、单工具独立超时、规范化重复调用拦截、工具连续失败熔断；
+- 连续 3 次决策未产生新证据、有效状态推进或可交付结果时触发无进展终止，24 次决策 `runaway_loop_fuse` 作为最终紧急熔断；
+- 反问防循环保护：拦截无故询问赛季/客户端、单英雄出装无故索要阵容、城邦/奇遇与连败升人口节奏零工具窄化反问，以及上一轮已反问后继续枚举窄化的重复 `ask_user`。
 
-## Evidence rules
+## 注册工具与证据规则
 
-Every completed ToolResult is checked for the declared tool name, source,
-evidence type, update time, required fields, and prohibition on model-generated
-statistics before entering the Evidence Ledger.
+请求级工具处理器统一托管已注册只读工具：
 
-- `direct_answer` cannot contain current statistical claims.
-- `sufficient_evidence` must cite valid Ledger IDs and its numeric claims must
-  be present in cited evidence.
-- `insufficient_evidence` must explicitly disclose the limitation and cannot
-  guess a result.
+- `entity_catalog_query`：支持 `unit`、`item`、`trait`、`augment` 四类实体的精确与归一化别名解析（含跨端同音词根派生纹章/之徽/之冕别名）；`entityType="augment"` 直接返回当前赛季官方强化符文等级与数值化效果描述。详情工具（`unit_details`、`item_details`、`item_details_batch`、`trait_details`）仅接受已解析的官方 `apiName`。
+- `unit_builds`、`unit_builds_batch`、`unit_comp_candidates`、`item_carrier_rankings`、`emblem_rankings`、`emblem_carriers`：单英雄/批量出装、锁定或排除约束重查、神器/普通装备适格携带者与全局转职纹章统计。
+- `comps_rankings`、`comps_trends`、`comps_analysis`、`composition_tactical_details`、`composition_member_statistics`、`composition_replacement_evaluation`、`composition_change_evaluation`（`add` / `remove` / `replace`）：阵容榜单与趋势（纯泛化热词与客户端前缀自动归一为无过滤全局榜单）、站位与过渡节奏、非本系外援统计及确定性羁绊人数/档位差值重算。
+- `game_mechanics_tables`：当前赛季官方刷牌概率（`shop_odds`）、卡池张数（`pool_sizes`）、升级经验与连胜连败经济（`level_xp`）、海克斯银金彩概率（`augment_odds`）、开局奇遇/城邦（`encounters`）、战利品法球（`loot_orbs`）与羁绊收菜奖励表（`trait_rewards`）。
+- `patch_facts`、`semantic_search`、`strategy_video_search`：官方补丁纯数值变更事实、受控本地知识混合检索，以及默认锁定 `tft_pc` 生态的 Bilibili/YouTube 攻略视频元数据检索。
 
-## Stream protocol
+每个完成的 `ToolResult` 必须通过工具名、数据源、证据类型、更新时间、必填字段与“禁止模型自造统计”校验后方可写入 `EvidenceLedger`：
 
-`POST /api/react-chat/stream` uses the existing NDJSON transport and emits
-`react-stream-event.v1` envelopes. Supported event types are:
+- `direct_answer` 不得包含当前统计或胜率/登场率断言；
+- `sufficient_evidence` 必须引用有效当前账本 ID，且回答中的统计数字必须存在于所引用的当前证据中；
+- `insufficient_evidence` 必须明确披露数据边界，禁止猜测补齐。
 
-```text
-run_started
-decision
-decision_rejected
-tool_started
-tool_completed
-tool_failed
-evidence_added
-ask_user
-answer
-termination
-error
-```
+## 流式事件协议
 
-Decision events disclose only action type, tool name, purpose code, iteration,
-and remaining budget. They never expose free-form chain-of-thought.
+`POST /api/react-chat/stream` 使用 NDJSON 流传输 `react-stream-event.v1` 事件：`run_started`、`decision`、`decision_rejected`、`tool_started`、`tool_completed`、`tool_failed`、`evidence_added`、`ask_user`、`answer`、`termination`、`error`。`decision` 事件仅披露动作类型、工具名、目的码、迭代序号与剩余预算，不暴露模型自由思维链。
 
-## Current checkpoint
+## QuickTask / Chat Conversation Bridge
 
-The R1 loop, provider, endpoint, shared evidence validation, deterministic
-acceptance suite, H1 handler extraction, and Conversation Bridge are
-implemented. The request-scoped TFT handler factory centralizes:
+QuickTask 执行仍归属 `/api/recommend/stream`。完成后服务端原子提交两条有界记录：
 
-- `entity_catalog_query`
-- `composition_member_statistics`
-- `unit_builds_batch`
-- `unit_details`
-- `item_details`
-- `trait_details`
-- `semantic_search`
-- `composition_change_evaluation` (`add`, `remove`, `replace`)
+- `quick-tool-turn.v1`：已完成快捷任务的模型上下文元数据；
+- `quick-tool-evidence-snapshot.v1`：带完整性哈希保护的历史证据快照。
 
-`composition_change_evaluation` resolves one explicit member change against a
-current composition and official unit evidence. It constructs the before/after
-member lists and deterministically recalculates affected trait counts and
-breakpoints. The model may explain returned `traitDeltas`, but it must not
-calculate them itself or turn `strengthConclusion=not_evaluated` into a strength
-or best-lineup claim. The older `composition_replacement_evaluation` remains a
-backward-compatible one-for-one replacement contract.
+状态按访客作用域 + `conversationId` + `seasonContextId` 隔离，最多保留 20 条记录、有效期 7 天；显式开启新任务或切换赛季时推进 `contextEpoch`。
 
-Natural entity names are resolved by exact normalized alias through
-`entity_catalog_query.filters.names` before a details call. Details tools accept
-official `apiName` values only. `semantic_search` is limited to bounded local
-knowledge types and cannot support current rankings or statistics by itself.
-The factory reports unavailable tools explicitly and can fail coverage tests
-instead of pretending that registration implies runtime availability.
-
-The P0 and H1 live HTTP smokes use the real decision model and assert that the
-legacy recommendation chain is never called. H1 additionally verifies the
-catalog-to-details two-step protocol and local `video_guide` retrieval without
-network video discovery.
-
-## QuickTask / chat Conversation Bridge
-
-QuickTask execution remains owned by `/api/recommend/stream`. After a successful
-QuickTask, the server writes two bounded records:
-
-- `quick-tool-turn.v1`: model-context metadata for the completed shortcut.
-- `quick-tool-evidence-snapshot.v1`: integrity-protected historical evidence.
-
-SQLite commits the snapshot, turn record, and active-state update atomically.
-Each request receives a monotonic `turnOrdinal` at request entrance and a stable
-`requestId`; retries are idempotent and an older completion cannot replace a
-newer active turn. State is scoped by user scope plus `conversationId`, retains
-at most 20 records for seven days, and advances `contextEpoch` for explicit new
-tasks or season changes.
-
-`/api/react-chat/stream` resolves the next-turn relation into one of:
-
-```text
-none
-continue
-modify
-same_operation_new_subject
-return_to_previous
-reply_to_clarification
-new_task
-ambiguous
-```
-
-This next-turn resolver is deterministic and authoritative. It is separate from
-same-request QuickTask supplemental classification.
-
-When a QuickTask request explicitly includes `supplementalText`, a deterministic
-classifier assigns one of:
-
-```text
-none
-social
-explain_result
-independent_direct_answer
-modify_quick_task
-conflicting_task
-new_tool_task
-ambiguous
-```
-
-Only `ambiguous` may invoke an optional model classifier, once, with a maximum
-five-second timeout and strict `supplemental-classification.v1` output. The
-model sees only the QuickTask id, operation, normalized arguments, bounded
-original input, bounded supplemental text, and the allowed enum. It does not
-receive evidence claims, statistics payloads, tool definitions, old
-ConversationState, ExecutionPlan, or budgets. Invalid JSON, extra fields,
-unknown relations, contradictory dependency flags, provider errors, and
-timeouts remain `ambiguous` and add `supplemental_classification_failed` without
-failing the QuickTask.
-
-Supplemental classification cannot mutate QuickTask arguments, Bridge state,
-tools, or budgets. `new_tool_task` is recorded as deferred and never executes a
-second independent tool task in the same request. The classification is stored
-as bounded metadata on `quick-tool-turn.v1`, not as executable instructions or
-snapshot claims.
-
-The model sees at most three completed records and one pending clarification in
-a deterministic 900-token view. Historical user text is sanitized, bounded,
-JSON-structured, and explicitly marked as untrusted data rather than
-instructions. Raw statistics payloads are not injected.
-
-Historical evidence is promoted only after validating the record/snapshot
-references, integrity hash, scope, conversation, completion state, season,
-expiry, and claim structure. Promoted evidence is labeled
-`temporalStatus=historical`. Questions about current statistics or rankings must
-re-query current tools. A Bridge read failure allows an independent ordinary
-answer with `conversation_bridge_read_failed`, but a history-dependent question
-must ask the user for clarification. A Bridge write failure never erases an
-already successful QuickTask result and is disclosed as
-`conversation_bridge_write_failed`.
-
-Enable the SQLite Bridge with:
-
-```text
-TFT_AGENT_CONVERSATION_BRIDGE_MODE=on
-TFT_AGENT_CONVERSATION_BRIDGE_PATH=.cache/conversation-bridge.sqlite
-```
-
-## Video guide search follow-up (R1.5)
-
-Video discovery is a separate, domain-restricted read-only tool, not general web
-browsing. R1 only reserves `videoGuideSearchService` dependency injection.
-
-R1.5 will add one `video_guide_search` tool:
-
-- YouTube: official Data API metadata search plus the existing local guide
-  knowledge index.
-- Bilibili: manually imported local metadata index only until an appropriate
-  public search API is available.
-- No arbitrary URL input, search-page scraping, private endpoints, cookies, or
-  automatic transcript/video ingestion.
-- Search results can support metadata claims. Video-content claims require
-  existing knowledge evidence; explicit content ingestion is deferred to R2.
+`/api/react-chat/stream` 通过确定性关系解析器判定下一轮关系（`none`、`continue`、`modify`、`same_operation_new_subject`、`return_to_previous`、`reply_to_clarification`、`new_task`、`ambiguous`）。历史证据仅在引用、哈希、作用域、会话、完成态、赛季与有效期全部校验通过后才以 `temporalStatus="historical"` 注入，最多提供 3 条已完成摘要和 1 条待确认澄清（900 Token 上限）；任何涉及当前统计或排名的追问必须重新调用当前统计工具，严禁将历史快照当作实时证据。

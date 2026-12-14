@@ -26,7 +26,7 @@ Public Beta 当前承诺已落地的查询、近期对局、Pool 和证据链能
 | 对话式查询 | 中文自然语言、常见俗称、连续追问、条件继承与修改、无法唯一识别时的候选确认 |
 | 装备分析 | 英雄三件套、已有装备补全、单装备定阵、多装备对比、核心装备与竞争关系 |
 | 阵容决策 | 阵容排行与趋势、指定英雄、加人/下人/换人的确定性羁绊重算、可展开阵容卡片一图流 |
-| 资料百科 | 当前赛季英雄、装备、羁绊详情，中英文名称、常见俗称和版本公告 |
+| 资料百科 | 当前赛季英雄（含特殊解锁条件）、装备、羁绊、强化符文（海克斯）详情，开局奇遇（城邦）与刷牌/升级/羁绊收菜奖励表，中英文名称、常见俗称和版本公告 |
 | 对局与复盘 | PBE/NA Riot ID、近期对局、终局棋盘、装备与羁绊、单局详情和 AI 复盘 |
 | 玩家 Pool | 最多 2 组、每组 1–15 人、添加/移出/重命名、分享码一键复制、独立管理 |
 | 数据看板 | 单 Pool 使用占比、热度 × 前四率气泡矩阵、均名/前四/登顶、代表棋盘 |
@@ -213,6 +213,8 @@ Copy-Item .env.example .env
 | `TFT_AGENT_REACT_CHAT_MODE` | 开启普通聊天的 ReAct Agent 路径 |
 | `TFT_AGENT_REACT_TASK_FRAME_CONTROL_V1` | 让宽泛英雄玩法问题使用受控 TaskFrame 语义建议 |
 | `TFT_AGENT_REACT_TASK_FRAME_SHADOW_V1` | 记录 TaskFrame 影子解析观测，不改变最终回答 |
+| `TFT_AGENT_ENTITY_NAME_RESOLUTION_MODE` | 实体名称同音/1 编辑距离容错候选模式（`off` / `shadow` / `suggest`） |
+| `TFT_STATIC_RELEASE_SEASON` | 生产静态知识发布与审计绑定的目标赛季（当前正式服为 `set19-live`） |
 | `AGENT_SKILLS_SHADOW_V1` | 记录生产 Skill 1.3.0 的匹配与证据覆盖，不改变最终回答 |
 | `AGENT_SKILLS_CANDIDATE_SHADOW_V1` | 记录候选 Skill 1.5.11 的匹配、工具交集和内容哈希；默认关闭，不执行候选指令 |
 | `AGENT_SKILLS_UNIT_PLAY_CONTROL_V1` | 单用户候选控制；只有精确值 `unit_play_guidance@1.5.11` 才启用，其他值（包括 `on`）均保持关闭 |
@@ -275,7 +277,8 @@ curl -fsS https://your-domain.example/api/ready
 ## 测试与质量门槛
 
 ```powershell
-npm test
+npm run test:ci:main
+npm run test:ci:integration
 npm run smoke:small-window
 npm run smoke:comps
 npm run eval:agent

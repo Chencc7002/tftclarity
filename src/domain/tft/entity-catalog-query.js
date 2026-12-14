@@ -162,6 +162,36 @@ function buildDuplicateUnitDisambiguation(records, catalog, details) {
   return byApiName;
 }
 
+function derivedAugmentAliases(record, entityType) {
+  if (entityType !== "augment") return [];
+  const rawNames = [
+    record?.preferredDisplayName,
+    record?.shortName,
+    record?.zhName,
+    record?.displayName,
+    record?.name,
+    ...(record?.aliases ?? [])
+  ].filter(Boolean).map(String);
+  const derived = [];
+  for (const name of rawNames) {
+    const match = /^(.{1,12}?)(之(徽|冕|环|魂))$/u.exec(name.trim());
+    if (!match) continue;
+    const stem = match[1].trim();
+    const fullSuffix = match[2];
+    const shortSuffix = match[3];
+    if (!stem) continue;
+    const stems = [stem, ...(EMBLEM_STEM_SYNONYMS[stem] ?? [])];
+    const shortStem = stem.replace(/(?:乐队|音乐|流行|摇滚)$/u, "");
+    if (shortStem && shortStem !== stem && shortStem.length >= 2) {
+      stems.push(shortStem);
+    }
+    for (const candidateStem of new Set(stems)) {
+      derived.push(`${candidateStem}${fullSuffix}`, `${candidateStem}${shortSuffix}`);
+    }
+  }
+  return derived;
+}
+
 function recordAliases(record, entityType, extraAliases = []) {
   return [
     canonicalApiName(record, entityType),
@@ -173,6 +203,7 @@ function recordAliases(record, entityType, extraAliases = []) {
     record?.name,
     ...(record?.aliases ?? []),
     ...derivedEmblemAliases(record, entityType),
+    ...derivedAugmentAliases(record, entityType),
     ...extraAliases
   ].filter(Boolean).map(String);
 }

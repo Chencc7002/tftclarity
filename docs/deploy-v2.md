@@ -45,16 +45,17 @@
    在该本机文件中写入 TypeSafe key。`shadow` 只记录旁路观测；`control` 会把通过领域、上下文和
    置信度门槛的 action 作为 `intent_hint_only` 提示交给现有 ReAct decision provider。Jev 不能命名
    或调用工具、生成参数、创建 Evidence、扩大权限或覆盖确定性 `nextActionAffordance`。Quick Task 不接入。
+   v2 分维度策略（`TFT_AGENT_JEV_INTENT_DIMENSIONS_MODE=shadow|control`、`TFT_AGENT_JEV_INTENT_DIMENSIONS_MAX_REQUESTS=100`）按 `action`、`domain`、`context` 独立评估置信度；当 `TFT_AGENT_JEV_INTENT_DIMENSIONS_MODE=control` 生效时，服务端不再调用 v1 分类器。
    control 推荐保持 `TFT_AGENT_JEV_INTENT_SAMPLE_RATE=1`、`TFT_AGENT_JEV_INTENT_MAX_REQUESTS=100`、
    `TFT_AGENT_JEV_INTENT_CONTROL_MIN_CONFIDENCE=0.70` 和 1500ms timeout。超时、低置信、无效响应、
    域外、缺上下文、未采样或达到上限时，本次请求自动使用原 ReAct 路径。
    Compose 只把此文件加载给 `app`，不加载给 worker、migrate 或数据库服务。
 
 4. 替换模板中的所有 `CHANGE_ME`、`replace-me`、示例 endpoint/model 和域名；为每个
-   PostgreSQL 角色、Redis、访客签名和管理入口生成不同 secret。不要打印或提交配置。
+   PostgreSQL 角色、Redis、访客签名和管理入口生成不同 secret（可选设置 `TFT_AGENT_ADMIN_USERNAME` 同时启用 Basic Auth 用户名常量时间校验）。不要打印或提交配置。
 5. 确认 V2 Beta 需要的 real model provider 已配置，且 `TFT_AGENT_REACT_CHAT_MODE=on`、
    `TFT_AGENT_REACT_TASK_FRAME_CONTROL_V1=on`、Conversation Bridge 与 trust proxy 保持开启；
-   `TFT_AGENT_REACT_TASK_FRAME_SHADOW_V1=on` 用于发布观测。`app` 必须仍是 Caddy 后唯一可信的内网 upstream。
+   `TFT_AGENT_REACT_TASK_FRAME_SHADOW_V1=on` 与 `TFT_AGENT_ENTITY_NAME_RESOLUTION_MODE=shadow` 用于发布观测；确认 `TFT_STATIC_RELEASE_SEASON=set19-live` 与 `TFT_AGENT_COMPS_TIMEOUT_MS=5000` 与当前正式服一致。`app` 必须仍是 Caddy 后唯一可信的内网 upstream。
 6. 记录发布身份：
 
    ```powershell
@@ -106,9 +107,9 @@ docker compose run --rm --no-deps `
   app npm run semantic:index -- `
     --catalog-cache /seed/small-window-cache.json `
     --comps-input /seed/comps-data-current-inspect.json `
-    --catalog-key "season:set17-live|current" `
-    --season set17-live `
-    --patch 17.8 `
+    --catalog-key "season:set19-live|current" `
+    --season set19-live `
+    --patch 19.1 `
     --db /app/.cache/semantic-index.sqlite
 docker compose run --rm --no-deps app npm run semantic:audit
 docker compose up -d app
@@ -240,7 +241,7 @@ docker compose up -d app worker bilibili-mcp caddy
 4. 构建目标镜像；先迁移，再启动 app/worker/MCP；最后启动或恢复 Caddy 流量。
 5. 执行第 5 节 smoke 和 Browser Release Matrix，观察错误率、资源、Redis 和模型额度。
 
-示例命令：
+示例命令（直接工作区模式）：
 
 ```powershell
 git rev-parse HEAD
@@ -250,6 +251,19 @@ docker compose build app worker migrate bilibili-mcp
 docker compose run --rm migrate
 docker compose up -d app worker bilibili-mcp caddy
 docker compose ps
+```
+
+当宿主机使用 `compose.override.yaml` 固定不可变镜像标签（例如 `tftclarity-app:set19-live-<sha>`）并启用 `knowledge-release` 静态知识门禁时，从隔离临时工作树构建目标镜像后使用 `--no-build` 滚动替换，保留原工作区配置与上一版镜像以便秒级回滚：
+
+```bash
+git worktree add --detach /tmp/tftclarity-release-<sha> <full-commit-sha>
+docker build -t tftclarity-app:set19-live-<sha> /tmp/tftclarity-release-<sha>
+git worktree remove --force /tmp/tftclarity-release-<sha>
+cp -a compose.override.yaml compose.override.yaml.bak.<timestamp>
+# 同步更新 compose.override.yaml 中 app、worker、migrate、knowledge-release 的 image 标签及 --season=set19-live
+docker compose run --rm --no-deps migrate
+docker compose run --rm knowledge-release
+docker compose up -d --no-build --no-deps --force-recreate app worker
 ```
 
 ### 回滚

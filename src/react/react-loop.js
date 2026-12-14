@@ -402,9 +402,87 @@ function unnecessarySeasonClarificationErrors(action, request = {}) {
       ["season", "set", "version", "patch", "seasonContextId", "gameVersion"].includes(String(field))
     ))
   );
-  return asksForSeasonOrVersion
-    ? [`season context is already locked by the server to ${lockedSeason}; do not ask the user which season or version`]
+  if (asksForSeasonOrVersion) {
+    return [`season context is already locked by the server to ${lockedSeason}; do not ask the user which season or version`];
+  }
+  const asksForGameClient = (
+    /(?:云顶(?:之弈)?\s*(?:还是|或者|或)\s*金铲铲|金铲铲(?:之战)?\s*(?:还是|或者|或)\s*云顶|端游\s*(?:还是|或者|或)\s*手游|手游\s*(?:还是|或者|或)\s*端游|哪(?:一)?款游戏|哪个游戏|哪个客户端|which\s+(?:game|client|platform))/iu.test(questionText)
+    || (action.missingFields ?? []).some((field) => (
+      ["game", "client", "platform", "ecosystem"].includes(String(field))
+    ))
+  );
+  return asksForGameClient
+    ? [`this assistant exclusively serves PC Teamfight Tactics locked to ${lockedSeason}; never ask the user to distinguish between 云顶之弈 and 金铲铲之战`]
     : [];
+}
+
+function hasCurrentTurnAmbiguousOrNotFoundEntity(ledger) {
+  const entries = ledger.snapshot().entries.filter((entry) => entry.temporalStatus !== "historical");
+  return entries.some((entry) => (
+    entry.toolName === "entity_catalog_query"
+    && (entry.value?.resolution?.requests ?? []).some((req) => ["ambiguous", "not_found"].includes(req?.status))
+  ));
+}
+
+function unnecessaryGameplayNarrowingGuidance(action, request = {}, ledger, availableToolNames = new Set(), handlers = {}) {
+  if (action?.type !== "ask_user") return null;
+  if (hasCurrentTurnAmbiguousResolution(ledger)) return null;
+  const userText = currentTurnUserText(request);
+  const questionText = String(action.question ?? "");
+  const currentEntries = ledger.snapshot().entries.filter((entry) => entry.temporalStatus !== "historical");
+  const calledTools = new Set(currentEntries.map((entry) => entry.toolName));
+  const hasTool = (name) => availableToolNames.has(name) && typeof handlers?.[name] === "function";
+
+  if (
+    /(?:城邦|开局奇遇|传送门)/u.test(userText)
+    && (
+      (hasTool("game_mechanics_tables") && !calledTools.has("game_mechanics_tables"))
+      || (/(?:阵容|玩什么|适合)/u.test(userText) && hasTool("comps_rankings") && !calledTools.has("comps_rankings"))
+    )
+  ) {
+    return {
+      error: "opening portal/encounter queries must retrieve game_mechanics_tables(category='encounters') instead of asking narrowing questions first",
+      repairInstruction: "In TFT terminology, 城邦 / 城邦开局 / 传送门 refers to the active season's opening encounters (开局奇遇). Do NOT ask the user to specify a single portal/encounter — immediately call game_mechanics_tables with category='encounters' (and comps_rankings({}) if composition suitability is requested) and analyze by encounter category."
+    };
+  }
+
+  if (
+    /(?:走出连败|前期.*连败|连败.*运营|连胜.*运营|[2-6]-[1-7]\s*(?:要不要|该不该|怎么|是否|能|可以)?\s*(?:拉|升|上|d|搜)|升人口节奏)/iu.test(userText)
+    && hasTool("game_mechanics_tables")
+    && !calledTools.has("game_mechanics_tables")
+    && !calledTools.has("semantic_search")
+    && !hasCurrentTurnAmbiguousOrNotFoundEntity(ledger)
+  ) {
+    return {
+      error: "economy and stage leveling tempo queries should retrieve level_xp / strategy knowledge instead of asking zero-tool narrowing questions",
+      repairInstruction: "For TFT streak economy or stage leveling tempo questions (such as 前期连败 or 2-1要不要拉4), do NOT ask narrowing questions without checking tools first. Immediately call game_mechanics_tables with category='level_xp' (and semantic_search if available) to give grounded conditional economy/tempo advice."
+    };
+  }
+
+  if (
+    /(?:^|[，,。！？\s])(?:那我|我想|我要|如果|决定|准备|打算)\s*玩\s*[\p{Script=Han}A-Za-z]{1,10}/u.test(userText)
+    && /(?:出装.{0,6}还是.{0,6}阵容|阵容.{0,6}还是.{0,6}出装|具体哪方面|哪一方面|想了解.{0,12}(?:什么|哪))/u.test(questionText)
+    && !hasCurrentTurnAmbiguousOrNotFoundEntity(ledger)
+    && (hasTool("comps_rankings") || hasTool("unit_builds"))
+  ) {
+    return {
+      error: "colloquial play-choice queries should provide composition and core build guidance directly instead of asking builds-vs-comps",
+      repairInstruction: "When the user declares they want to play a champion or trait (e.g. 那我玩天使), do NOT ask whether they want builds or compositions. Resolve the entity via entity_catalog_query and call comps_rankings and unit_builds to present both its meta composition and core equipment."
+    };
+  }
+
+  if (
+    /(?:[，,、和与或]\s*[\p{Script=Han}A-Za-z]{2,12}){1,}.*(?:符文|海克斯|强化|纹章|转职).*(?:选什么|玩什么|哪套|推荐).*阵容/u.test(userText)
+    && hasTool("comps_rankings")
+    && !calledTools.has("comps_rankings")
+  ) {
+    return {
+      error: "multi-option opening augment/emblem composition questions must query comps_rankings before asking narrowing questions",
+      repairInstruction: "The user provided multiple opening augment/emblem choices and asked which composition to pick. Call comps_rankings({}) (or per trait) to compare the current meta strength of compositions matching those traits and give a direct recommendation instead of asking narrowing questions."
+    };
+  }
+
+  return null;
 }
 
 function isAssistantClarificationMessage(message) {
@@ -432,31 +510,42 @@ function priorAssistantClarificationInfo(request = {}) {
     if (!currentInput || lastContent === currentInput) endIndex -= 1;
   }
   let consecutive = 0;
+  let recentTotal = 0;
+  let assistantSeen = 0;
+  let stillConsecutive = true;
   let lastClarificationText = bridgeQuestion;
   for (let index = endIndex; index >= 0; index -= 1) {
     const message = messages[index];
     if (!message) continue;
     if (message.role === "user") continue;
     if (message.role === "assistant") {
+      assistantSeen += 1;
       if (isAssistantClarificationMessage(message)) {
         if (!lastClarificationText) {
           lastClarificationText = String(message.content ?? message.text ?? "").trim();
         }
-        consecutive += 1;
+        if (stillConsecutive) consecutive += 1;
+        if (assistantSeen <= 4) recentTotal += 1;
         continue;
       }
-      break;
+      stillConsecutive = false;
+      if (assistantSeen >= 4) break;
     }
   }
   return {
     count: Math.max(consecutive, hasPendingBridgeClarification ? 1 : 0),
+    recentTotal: Math.max(recentTotal, hasPendingBridgeClarification ? 1 : 0),
     lastClarificationText
   };
 }
 
 function isBroadOrAffirmativeUserReply(text) {
   const normalized = String(text ?? "").normalize("NFKC").trim();
-  if (!normalized || normalized.length > 24) return false;
+  if (!normalized) return false;
+  if (/(?:结合每个|每个.{0,8}(?:分析|讲|说|看|推荐)|每一个|全部分析|所有.{0,8}(?:城邦|奇遇|符文|阵容|都)|逐个|逐一|分别.{0,8}(?:分析|讲|说|看|推荐)|analyze\s+each|every\s+(?:portal|encounter|option))/iu.test(normalized)) {
+    return true;
+  }
+  if (normalized.length > 24) return false;
   return /^(?:是(?:的|啊|呀|哦)?|对(?:的|啊|呀)?|嗯+|好(?:的|啊)?|行|可以|没错|确定|确认|都想知道|都要|全部|都可以|都说说|都讲讲|整体|大概|随便|都可以看看|yes|yeah|yep|all|both|everything|any|sure|ok|okay)[，,。.!！~～\s]*$/iu.test(normalized);
 }
 
@@ -483,19 +572,22 @@ function hasCurrentTurnAmbiguousResolution(ledger) {
 function repeatedClarificationLoopErrors(action, request = {}, ledger) {
   if (action?.type !== "ask_user") return [];
   if (hasCurrentTurnAmbiguousResolution(ledger)) return [];
-  const { count: priorClarifications, lastClarificationText } = priorAssistantClarificationInfo(request);
-  if (priorClarifications < 1) return [];
+  const { count: priorClarifications, recentTotal, lastClarificationText } = priorAssistantClarificationInfo(request);
+  if (priorClarifications < 1 && recentTotal < 1) return [];
   const userText = currentTurnUserText(request);
   const questionText = String(action.question ?? "");
   const isSubtopicNarrowing = action.reasonCode === "missing_context"
-    && /(?:具体哪方面|哪一方面|具体内容|前期、中期还是后期|前期还是中期|中期还是后期|前期还是后期|哪部分|什么方面|specific aspect|which part|early.*mid.*late)/iu.test(questionText);
+    && /(?:具体哪方面|哪一方面|具体内容|前期、中期还是后期|前期还是中期|中期还是后期|前期还是后期|哪部分|什么方面|具体哪(?:一)?个|哪(?:一)?(?:个|种|类|套)(?:城邦|奇遇|传送门|符文|海克斯|强化|羁绊|阵容)?|出装.{0,6}还是.{0,6}阵容|阵容.{0,6}还是.{0,6}出装|specific aspect|which part|early.*mid.*late)/iu.test(questionText);
   const isRepeatedEntityConfirmation = action.reasonCode === "ambiguous_entity"
     || /(?:请确认|是否指|是否是这个|可能指|please confirm)/iu.test(questionText);
   const isCandidateReply = isCandidateSelectionReply(userText, lastClarificationText);
+  const hasConcreteFollowUpExample = /^(?:比如|例如|譬如|那我|我想|如果是)/u.test(userText.trim());
   if (
     priorClarifications >= 2
+    || recentTotal >= 2
     || isBroadOrAffirmativeUserReply(userText)
     || isCandidateReply
+    || (priorClarifications >= 1 && hasConcreteFollowUpExample && !hasCurrentTurnAmbiguousOrNotFoundEntity(ledger))
     || isSubtopicNarrowing
     || isRepeatedEntityConfirmation
   ) {
@@ -2098,7 +2190,7 @@ export class ReactLoop {
           type: "decision_rejected",
           actionType: "ask_user",
           errors: seasonClarificationErrors,
-          repairInstruction: `The active TFT season/set is already locked by the server to "${request.seasonContextId}". NEVER ask the user which season, set, or version they mean, even if a champion existed in earlier TFT sets. Immediately resolve the requested entity in the active season via entity_catalog_query and then call unit_details / item_details / trait_details or the relevant statistics tool.`
+          repairInstruction: `The active PC Teamfight Tactics (云顶之弈) season/set is strictly locked by the server to "${request.seasonContextId}". NEVER ask the user which season, set, version, or game client (云顶之弈 vs 金铲铲之战 / 端游 vs 手游) they mean — always answer for PC Teamfight Tactics in "${request.seasonContextId}" without distinguishing clients. Immediately call the relevant registered tool (entity_catalog_query, comps_rankings, unit_builds, game_mechanics_tables, or semantic_search).`
         }, { progress: false });
         emit("decision_rejected", {
           iteration: state.decisions.length,
@@ -2108,6 +2200,32 @@ export class ReactLoop {
         });
         if (state.consecutiveNoProgress >= budget.maxConsecutiveNoProgress) {
           return terminateForNoProgress("unnecessary_season_clarification");
+        }
+        continue;
+      }
+
+      const gameplayNarrowing = unnecessaryGameplayNarrowingGuidance(
+        action,
+        request,
+        ledger,
+        this.availableToolNames,
+        this.handlers
+      );
+      if (gameplayNarrowing) {
+        state.recordObservation({
+          type: "decision_rejected",
+          actionType: "ask_user",
+          errors: [gameplayNarrowing.error],
+          repairInstruction: gameplayNarrowing.repairInstruction
+        }, { progress: false });
+        emit("decision_rejected", {
+          iteration: state.decisions.length,
+          code: "unnecessary_gameplay_narrowing",
+          errors: [gameplayNarrowing.error],
+          repairable: true
+        });
+        if (state.consecutiveNoProgress >= budget.maxConsecutiveNoProgress) {
+          return terminateForNoProgress("unnecessary_gameplay_narrowing");
         }
         continue;
       }

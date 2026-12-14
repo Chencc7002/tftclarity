@@ -1,5 +1,9 @@
 {$DOMAIN} {
   encode zstd gzip
+
+  @riotOwnership path /riot.txt //riot.txt
+  respond @riotOwnership "1be46d2a-8891-44dd-a0c7-81a4121a7e9f" 200
+
   reverse_proxy app:17317
 
   @wallpaperAssets path /assets/wallpapers/*

@@ -156,7 +156,7 @@ function isInertActionFieldValue(value) {
 }
 
 // Deterministic, zero-privilege normalization of minor structural slips from compact JSON models
-// (e.g. omitted schemaVersion, inert sibling keys, non-enum purposeCode/reasonCode, string missingFields).
+// (e.g. omitted schemaVersion/type, extra commentary keys, non-enum purposeCode/reasonCode, string missingFields).
 // Never invents tools, arguments, or evidenceIds.
 function normalizeMinorActionShape(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
@@ -164,7 +164,7 @@ function normalizeMinorActionShape(raw) {
   if (typeof candidate.type === "string") {
     candidate.type = candidate.type.trim();
   }
-  if (!candidate.type) {
+  if (!candidate.type || !REACT_ACTION_TYPES.includes(candidate.type)) {
     for (const aliasKey of ["action", "command", "operation"]) {
       const value = typeof candidate[aliasKey] === "string" ? candidate[aliasKey].trim() : null;
       if (value && REACT_ACTION_TYPES.includes(value)) {
@@ -174,11 +174,42 @@ function normalizeMinorActionShape(raw) {
       }
     }
   }
+  if (candidate.tool == null) {
+    for (const toolAlias of ["tool_name", "toolName"]) {
+      if (typeof candidate[toolAlias] === "string" && candidate[toolAlias].trim()) {
+        candidate.tool = candidate[toolAlias].trim();
+        delete candidate[toolAlias];
+        break;
+      }
+    }
+  }
+  if (!REACT_ACTION_TYPES.includes(candidate.type)) {
+    const hasTool = typeof candidate.tool === "string" && candidate.tool.trim().length > 0;
+    const hasQuestion = typeof candidate.question === "string" && candidate.question.trim().length > 0;
+    const hasAnswer = ["answer", "message", "response", "content", "text"].some(
+      (key) => typeof candidate[key] === "string" && candidate[key].trim().length > 0
+    );
+    if (hasTool && !hasQuestion && !hasAnswer) {
+      candidate.type = "call_tool";
+    } else if (hasQuestion && !hasTool && !(typeof candidate.answer === "string" && candidate.answer.trim())) {
+      candidate.type = "ask_user";
+    } else if (hasAnswer && !hasTool && !hasQuestion) {
+      candidate.type = "finish";
+    }
+  }
   if (!REACT_ACTION_TYPES.includes(candidate.type)) return raw;
   if (candidate.schemaVersion == null || candidate.schemaVersion === "") {
     candidate.schemaVersion = REACT_ACTION_SCHEMA_VERSION;
   }
-  if (candidate.type === "finish" && !(typeof candidate.answer === "string" && candidate.answer.trim())) {
+  if (candidate.type === "call_tool" && candidate.arguments == null) {
+    for (const argAlias of ["args", "parameters", "params", "input"]) {
+      if (candidate[argAlias] !== undefined && candidate[argAlias] !== null) {
+        candidate.arguments = candidate[argAlias];
+        delete candidate[argAlias];
+        break;
+      }
+    }
+  } else if (candidate.type === "finish" && !(typeof candidate.answer === "string" && candidate.answer.trim())) {
     for (const aliasKey of ["message", "response", "content", "text"]) {
       if (typeof candidate[aliasKey] === "string" && candidate[aliasKey].trim()) {
         candidate.answer = candidate[aliasKey];
@@ -197,14 +228,7 @@ function normalizeMinorActionShape(raw) {
   }
   const allowed = ALLOWED_ACTION_FIELDS[candidate.type];
   for (const key of Object.keys(candidate)) {
-    if (
-      !allowed.has(key)
-      && (
-        isInertActionFieldValue(candidate[key])
-        || KNOWN_SIBLING_ACTION_KEYS.has(key)
-        || ["thought", "thinking", "reasoning", "rationale"].includes(key)
-      )
-    ) {
+    if (!allowed.has(key)) {
       delete candidate[key];
     }
   }
@@ -241,16 +265,20 @@ function normalizeMinorActionShape(raw) {
       candidate.evidenceIds = [];
     } else if (typeof candidate.evidenceIds === "string") {
       candidate.evidenceIds = candidate.evidenceIds.trim() ? [candidate.evidenceIds.trim()] : [];
+    } else if (Array.isArray(candidate.evidenceIds)) {
+      candidate.evidenceIds = candidate.evidenceIds
+        .filter((entry) => typeof entry === "string" && entry.trim())
+        .map((entry) => entry.trim());
     }
     if (!REACT_FINISH_REASON_CODES.includes(candidate.reasonCode)) {
       if (Array.isArray(candidate.evidenceIds) && candidate.evidenceIds.length > 0) {
         candidate.reasonCode = "sufficient_evidence";
-      } else if (
-        candidate.reasonCode == null
-        || candidate.reasonCode === ""
-        || ["completed", "other", "not_found", "unavailable"].includes(String(candidate.reasonCode))
-      ) {
-        candidate.reasonCode = "insufficient_evidence";
+      } else {
+        const rawReason = String(candidate.reasonCode ?? "");
+        const answerText = String(candidate.answer ?? "");
+        const looksInsufficient = /insufficient|not_found|unavailable|no_evidence|missing_data|empty|unsupported|limitation|completed|other/iu.test(rawReason)
+          || (!rawReason && /(?:无法|不足|缺少|未找到|暂不支持|没有.*(?:数据|证据|记录)|cannot|unable|insufficient|not\s+available)/iu.test(answerText));
+        candidate.reasonCode = looksInsufficient ? "insufficient_evidence" : "direct_answer";
       }
     }
   }
@@ -398,10 +426,10 @@ function gameMechanicsTablesGuidance(toolCatalog = []) {
     "- Trait cashout/reward tables (羁绊奖励表/收菜表, e.g. 真实伤害/8比特音乐[含女枪·厄运小姐奖励表]/高能流行/合奏/离子火花/独立音乐人[萨勒芬妮]/崔斯特/棱彩巡演/出土宝藏/金蛋/节拍掉落/作弊码/羁绊阶梯/魔女/德莱文悬赏): call game_mechanics_tables with category='trait_rewards' and tableKey (Chinese or English name; for 女枪/厄运小姐奖励表 use tableKey='8比特'), plus optional tier when the user asks about a specific threshold or tier (e.g. 500层/第8档). Omit tableKey if the user asks which reward tables exist.",
     "- Shop odds & rolling tempo (刷牌概率/D牌概率/刷牌节奏/D牌节奏/搜牌时机): category='shop_odds' (optional level), optionally paired with category='level_xp' for leveling XP & streak economy.",
     "- Bag/pool sizes (卡池张数/每费几张): category='pool_sizes'.",
-    "- Leveling XP & streak income (升级经验/连胜连败经济): category='level_xp'.",
+    "- Leveling XP & streak income (升级经验/连胜连败经济/前期连败运营/2-1拉4/3-2拉6/4-2拉8节奏): category='level_xp' (optionally paired with category='shop_odds' or semantic_search). Answer economy and stage-leveling tempo questions directly with grounded streak/XP rules and conditional guidance instead of asking narrowing questions.",
     "- Augment tier odds (海克斯银金彩概率/三彩局概率): category='augment_odds'.",
     "- Named augment / Hextech effect lookup (具体强化符文/海克斯是什么效果, e.g. 金字塔骗局是什么): call entity_catalog_query with entityType='augment' and filters.names=[<augment name>]; results directly contain tierLabel and official description, so finish with reasonCode='sufficient_evidence' citing that evidenceId.",
-    "- Opening encounters (开局奇遇): category='encounters'.",
+    "- Opening encounters / portals (开局奇遇 / 城邦 / 城邦开局 / 传送门): category='encounters'. Players often call opening encounters '城邦' or '传送门'; when asked which compositions fit different portals/encounters (e.g. 不同城邦开局适合什么阵容 / 结合每个城邦分析), call BOTH game_mechanics_tables(category='encounters') and comps_rankings({}), group the active season's encounters by effect category (economy/gold, item/artifact/emblem, prismatic/augment, tempo), and map them to matching current meta compositions without asking narrowing questions.",
     "- Stage/orb loot tables (战利品法球/白蓝金彩球掉落): category='loot_orbs'.",
     "Cite the returned evidenceId with reasonCode='sufficient_evidence', report exact returned percentages/tiers/rewards without fabricating missing entries, and present multi-tier reward tables clearly in Markdown."
   ].join("\n") }];
@@ -549,7 +577,7 @@ function clarificationAndCompMentionGuidance(question, messages = [], seasonCont
   const recentMessages = Array.isArray(messages) ? messages.slice(-4) : [];
   const hasPriorClarification = recentMessages.some((message) => (
     message?.role === "assistant"
-    && /(?:请确认|可能指|有多个可能|是否指|是否是这个|please confirm)/iu.test(String(message.content ?? ""))
+    && /(?:请确认|可能指|有多个可能|是否指|是否是这个|你想了解|具体哪|还是|please confirm)/iu.test(String(message.content ?? ""))
   ));
   const questionText = String(question ?? "").trim();
   const combined = [question, ...recentMessages.map((message) => message?.content)]
@@ -560,6 +588,11 @@ function clarificationAndCompMentionGuidance(question, messages = [], seasonCont
   const asksBroadCompList = /(?:强势阵容|热门阵容|上分阵容|吃鸡阵容|强度排名|版本强度|物理.*(?:主c|阵容)|法系.*(?:主c|阵容)|(?:ad|ap).*(?:comp|阵容)|meta\s*comps?|best\s*comps?)/iu.test(questionText);
   const asksFastLevelComp = /(?:(?:^|[^\d])(?:84|95)(?:[^\d]|$)|八四|九五)/u.test(questionText);
   const asksRerollComp = /(?:赌狗|追三.*阵容|低费.*(?:阵容|主c)|[一二三123]费.*赌|reroll\s*comps?)/iu.test(questionText);
+  const asksPortalEncounterComp = /(?:城邦|开局奇遇|传送门)/u.test(combined);
+  const asksEconomyOrLevelTempo = /(?:走出连败|前期.*连败|连败.*(?:怎么|运营|思路)|连胜.*运营|[2-6]-[1-7]\s*(?:要不要|该不该|怎么|是否|能|可以)?\s*(?:拉|升|上|d|搜)|升人口节奏)/iu.test(combined);
+  const asksMultiOptionCompChoice = /(?:[，,、和与或]\s*[\p{Script=Han}A-Za-z]{2,12}){1,}.*(?:符文|海克斯|强化|纹章|转职).*(?:选什么|玩什么|哪套|推荐).*阵容/u.test(questionText);
+  const declaresPlayTarget = /(?:^|[，,。！？\s])(?:那我|我想|我要|如果|决定|准备|打算)\s*玩\s*[\p{Script=Han}A-Za-z]{1,10}/u.test(questionText);
+  const mentionsGoldenSpatulaClient = /金铲铲/u.test(combined);
   const asksUnitStrength = /(?:真实强度|强度如何|强度怎么样|强不强|厉害吗|超模|t几|梯队)/iu.test(questionText);
   const asksMultiCompComparison = /(?:哪套.*(?:最强|厉害|好玩|上分|胜率|吃鸡|前四)|(?:胜率|吃鸡率?|前四率?|登顶率?|平均排名)最高.*阵容|阵容排名|有哪些阵容|什么阵容(?:能玩|好玩|厉害|最强)|(?:纹章|转职|转).*玩什么(?:阵容)?|主要输出的阵容)/u.test(questionText);
   const asksPatchMetaChange = String(seasonContextId ?? "").startsWith("set19-")
@@ -578,6 +611,11 @@ function clarificationAndCompMentionGuidance(question, messages = [], seasonCont
     && !asksBroadCompList
     && !asksFastLevelComp
     && !asksRerollComp
+    && !asksPortalEncounterComp
+    && !asksEconomyOrLevelTempo
+    && !asksMultiOptionCompChoice
+    && !declaresPlayTarget
+    && !mentionsGoldenSpatulaClient
     && !asksUnitStrength
     && !asksMultiCompComparison
     && !asksPatchMetaChange
@@ -589,7 +627,7 @@ function clarificationAndCompMentionGuidance(question, messages = [], seasonCont
   }
   const lines = [];
   if (seasonContextId) {
-    lines.push(`The active TFT season/set is strictly locked by the server to ${seasonContextId}. Never ask the user which season, set, or version they mean, even for champions that appeared in multiple TFT sets.`);
+    lines.push(`This assistant exclusively serves PC Teamfight Tactics (云顶之弈) strictly locked to ${seasonContextId}. Never ask the user which season, set, version, or game client (云顶之弈 vs 金铲铲之战 / PC vs mobile) they play; treat all gameplay, composition, item, and economy questions directly under PC Teamfight Tactics (${seasonContextId}) without client distinction.`);
   }
   if (asksUnlock) {
     lines.push("For champion unlock condition questions (e.g. 如何解锁娑娜/怎么快速解锁史密奇), immediately resolve the champion via entity_catalog_query and call unit_details. Finish with reasonCode='sufficient_evidence' citing the unit_details evidenceId, and state facts.unlock (including levelRequired and summary/conditions). Never use reasonCode='direct_answer' when citing tool evidence. If facts.unlock is null/absent, state clearly that this champion has no special unlock condition in the active season's official catalog.");
@@ -600,6 +638,18 @@ function clarificationAndCompMentionGuidance(question, messages = [], seasonCont
   }
   if (asksRerollComp) {
     lines.push("In TFT strategy terminology, 赌狗 / 赌狗阵容 / 追三阵容 means low-cost (1-cost to 3-cost) 3-star reroll compositions (an archetype, NOT a literal composition name). Immediately call comps_rankings({}) without mention on step 1 and recommend strong current 1/2/3-cost carry compositions from the returned evidence instead of asking unnecessary confirmation questions first.");
+  }
+  if (asksPortalEncounterComp) {
+    lines.push("In TFT terminology, 城邦 / 城邦开局 / 传送门 refers to the active season's opening encounters (开局奇遇). Immediately call game_mechanics_tables(category='encounters') (and comps_rankings({}) when composition recommendations are requested), group the encounters by effect type (economy/gold, item/artifact/emblem, prismatic/augment, tempo), and explain which current meta compositions suit each type instead of asking the user to pick one portal/encounter.");
+  }
+  if (asksEconomyOrLevelTempo) {
+    lines.push("For general TFT streak economy or stage leveling tempo questions (such as 前期经常走出连败 or 2-1要不要拉4), do NOT ask narrowing questions first: call game_mechanics_tables(category='level_xp') (and semantic_search if available) and give grounded, conditional economy and leveling guidance citing the retrieved XP/streak evidence.");
+  }
+  if (asksMultiOptionCompChoice) {
+    lines.push("When the user lists multiple opening trait/emblem/augment options and asks which composition to play (such as 开局爵士乐，摇滚恶魔，天才三个符文，选什么阵容), do NOT query bare trait names as augments or ask narrowing questions: immediately call comps_rankings({}) (and optionally emblem_rankings({})), compare the current meta tier/avgPlacement/top4Rate of compositions matching each listed trait, and recommend the strongest choice directly.");
+  }
+  if (declaresPlayTarget) {
+    lines.push("When the user declares they want to play a specific champion or trait (such as 那我玩天使 / 我想玩阿狸), treat it as a comprehensive play request: resolve the champion/trait via entity_catalog_query, call BOTH comps_rankings and unit_builds, and present the recommended composition and core build in one turn without asking whether they want builds or compositions.");
   }
   if (asksBroadCompList) {
     lines.push("For broad composition recommendation queries (such as 强势阵容, 金铲铲热门阵容, 当前版本的强度排名, best comp right now, 物理伤害作为主c的阵容), immediately call comps_rankings({}) without mention on step 1 and summarize matching current compositions from the returned evidence rather than asking unnecessary clarifying questions or returning insufficient_evidence without calling tools.");
@@ -614,17 +664,17 @@ function clarificationAndCompMentionGuidance(question, messages = [], seasonCont
     lines.push("For patch or meta-shift questions (such as 19.1c后版本环境发生了什么变化): call patch_facts first if patch notes are requested; if patch_facts returns status='not_found' for a current sub-patch, do NOT loop on semantic_search — immediately call comps_trends({}) and/or comps_rankings({}) to summarize current live meta trends and note transparently that line-by-line patch notes for that sub-patch are not indexed yet.");
   }
   if (mentionsCommonNickname) {
-    lines.push("Always call entity_catalog_query first to resolve Chinese champion/item nicknames (such as 天使, 牛头, 豹女, 阿璃, 法穿棒, 三项, 五杀转) against the active PC TFT catalog before considering ask_user; never mention Golden Spatula (金铲铲之战) unless the user explicitly asked about 金铲铲.");
+    lines.push("Always call entity_catalog_query first to resolve Chinese champion/item nicknames (such as 天使, 牛头, 豹女, 阿璃, 法穿棒, 三项, 五杀转) against the active PC TFT catalog before considering ask_user.");
   }
   if (asksUnitEquipment) {
     lines.push("For single-champion equipment/BiS queries (such as 琴女的神装是什么), after resolving the champion with entity_catalog_query you MUST call unit_builds before finishing. Never stop after entity_catalog_query alone and never fabricate evidenceIds or build statistics.");
   }
   if (looksLikeBareFragment) {
-    lines.push("If this standalone short message has no pending clarification context and no clear TFT query (e.g. 是 / 相关的 / 闲聊), immediately respond in 1 step with either a brief polite direct_answer (evidenceIds=[]) or one concise ask_user prompt; do not loop with empty tool calls.");
+    lines.push("If this standalone short message has no pending clarification context and no clear TFT query (e.g. 是 / 相关的 / 闲聊 / 金铲铲), immediately respond in 1 step with a brief polite direct_answer (reasonCode='direct_answer', evidenceIds=[]) under PC Teamfight Tactics without statistical claims or tool loops.");
   }
   if (hasPriorClarification || looksLikeTraitUnitComp) {
     lines.push("Never pass a Trait + Champion composition name (such as 古典乐 锤石) into entity_catalog_query(entityType='unit'); use comps_rankings(mention='...') for composition queries, or pass only the champion name (such as 锤石) when querying a single unit.");
-    lines.push("When the user already answered a prior confirmation prompt (such as replying with the candidate name or 是的), do not ask to confirm again and never expose internal apiNames (such as DA_Thresh19) in user-facing text. Immediately call the appropriate tool.");
+    lines.push("When the user already answered a prior clarification or confirmation prompt (including replying 是的, 每个都分析, or a concrete example), do not ask another narrowing question and never expose internal apiNames (such as DA_Thresh19) in user-facing text. Immediately call the appropriate tool.");
   }
   return [{ role: "system", content: ["clarification-and-comp-mention-guidance.v1", ...lines].join("\n") }];
 }

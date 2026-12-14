@@ -14,7 +14,10 @@ import { queryEntityCatalog } from "../src/domain/tft/entity-catalog-query.js";
 import { validateFinishAction } from "../src/react/termination-policy.js";
 import { buildPartialEvidenceAnswer } from "../src/react/partial-evidence-answer.js";
 import { EvidenceLedger } from "../src/react/evidence-ledger.js";
-import { resolveRewardTableKey } from "../src/data/metatft-tables.js";
+import {
+  queryGameMechanicsTables,
+  resolveRewardTableKey
+} from "../src/data/metatft-tables.js";
 import { compactEvidenceValueForModel } from "../src/react/compact-evidence-for-model.js";
 import { createReactDecisionProvider } from "../src/react/react-decision-provider.js";
 import {
@@ -31,6 +34,7 @@ import {
 } from "../src/data/item-catalog.js";
 import { buildAugmentLookupDetails } from "../src/data/communitydragon-entity-details.js";
 import { createTftToolHandlers } from "../src/domain/tft/tool-handler-factory.js";
+import { buildJevDimensionContext } from "../src/understanding/jev-intent-dimensions.js";
 import {
   createSmallWindowRuntime,
   handleItemCatalogAuditRequest,
@@ -902,4 +906,360 @@ test("handleItemCatalogAuditRequest merges Set 19 lookup item details and marks 
   assert.equal(audit.report.catalog.source, "remote+set_lookup");
   assert.equal(audit.report.catalog.status, "fresh");
   assert.equal(audit.summary.withIssues, 0, JSON.stringify(audit.report.records));
+});
+
+test("createReactDecisionProvider normalizes omitted action type, unknown finish reasonCode, and extra commentary keys without failing", async () => {
+  let calls = 0;
+  const provider = createReactDecisionProvider({
+    endpoint: "https://example.test/chat/completions",
+    model: "doubao-seed-2-0-mini-260428",
+    fetchImpl: async () => {
+      calls += 1;
+      const rawContent = calls === 1
+        ? JSON.stringify({
+          answer: "本站固定提供《云顶之弈》当前赛季数据与运营分析，可直接提问你的具体连败或阵容问题。",
+          reasonCode: "missing_context",
+          confidence: 0.92,
+          notes: "short bare client reply"
+        })
+        : JSON.stringify({
+          tool_name: "comps_rankings",
+          params: {},
+          confidence: 0.88
+        });
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: rawContent } }]
+        })
+      };
+    }
+  });
+
+  const first = await provider({
+    state: { question: "金铲铲", transcript: [] },
+    toolCatalog: [{ name: "comps_rankings", inputSchema: { type: "object" } }]
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(first.action, {
+    schemaVersion: "react-action.v1",
+    type: "finish",
+    answer: "本站固定提供《云顶之弈》当前赛季数据与运营分析，可直接提问你的具体连败或阵容问题。",
+    evidenceIds: [],
+    reasonCode: "direct_answer"
+  });
+
+  const second = await provider({
+    state: { question: "当前热门阵容", transcript: [] },
+    toolCatalog: [{ name: "comps_rankings", inputSchema: { type: "object" } }]
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(second.action, {
+    schemaVersion: "react-action.v1",
+    type: "call_tool",
+    tool: "comps_rankings",
+    arguments: {},
+    purposeCode: "other"
+  });
+});
+
+test("ReactLoop rejects client-distinction ask_user (云顶 vs 金铲铲) and repairs under unified PC TFT season", async () => {
+  const freshNow = new Date().toISOString();
+  let step = 0;
+  const rejectedCodes = [];
+  const runtime = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    fetchMetaTftTables: async () => ({
+      payload: {
+        _metadata: { set: "TFTSet19", patch: "19.1", generated: freshNow },
+        expPerLevel: { ExpBreakpoints: [[3, 2], [4, 6], [5, 10], [6, 20], [7, 36], [8, 48]] }
+      },
+      url: "https://data.metatft.com/lookups/latest_TFTSet19_tables.json",
+      fetchedAt: freshNow,
+      updatedAt: freshNow
+    }),
+    reactDecisionProvider: async ({ state }) => {
+      step += 1;
+      if (step === 1) {
+        return {
+          schemaVersion: "react-action.v1",
+          type: "ask_user",
+          question: "请问你玩的是《云顶之弈》还是《金铲铲之战》？",
+          missingFields: ["client"],
+          reasonCode: "missing_context"
+        };
+      }
+      if (step === 2) {
+        return {
+          schemaVersion: "react-action.v1",
+          type: "call_tool",
+          tool: "game_mechanics_tables",
+          arguments: { category: "level_xp" },
+          purposeCode: "retrieve_current_statistics"
+        };
+      }
+      return {
+        schemaVersion: "react-action.v1",
+        type: "finish",
+        answer: "当前赛季 3 级升 4 级需 6 点经验；前期走出连败时通常不主动买经验拉 4，优先存 10/20 金币吃利息与连败经济。",
+        evidenceIds: [state.evidence[0].evidenceId],
+        reasonCode: "sufficient_evidence",
+        narrative: null
+      };
+    }
+  });
+
+  const { payload } = await handleReactChatRequest({
+    input: "我前期经常走出连败",
+    seasonContextId: "set19-live",
+    locale: "zh-CN"
+  }, runtime, {
+    onProgress: (event) => {
+      if (event.type === "decision_rejected") rejectedCodes.push(event.data?.code);
+    }
+  });
+  assert.ok(rejectedCodes.includes("unnecessary_season_clarification"), JSON.stringify(rejectedCodes));
+  assert.equal(payload.status, "completed", JSON.stringify(payload));
+  assert.match(payload.answer, /6 点经验/);
+});
+
+test("ReactLoop blocks premature portal/城邦 narrowing ask_user and repeated ask_user on 结合每个城邦来分析", async () => {
+  const freshNow = new Date().toISOString();
+  let step = 0;
+  const rejectedCodes = [];
+  const tablesPayload = {
+    _metadata: { set: "TFTSet19", patch: "19.1", generated: freshNow },
+    encounterPool: {
+      rounds: ["1-1"],
+      entries: {
+        DA_19_GoldenGala: { apiName: "DA_19_GoldenGala", championHint: "DA_Mel19", pickCount: 1 }
+      }
+    }
+  };
+  const runtime = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    reactToolHandlers: {
+      game_mechanics_tables: async (input) => queryGameMechanicsTables(tablesPayload, input, {
+        sourceUrl: "https://data.metatft.com/lookups/latest_TFTSet19_tables.json",
+        updatedAt: freshNow
+      }),
+      comps_rankings: async () => ({
+        type: "comp_rankings",
+        source: "metatft",
+        updatedAt: freshNow,
+        resolution: { status: "unfiltered" },
+        results: [{
+          compId: "cluster:1901",
+          compositionRef: { compId: "cluster:1901", name: "编舞师 · 阿狸" },
+          stats: { games: 18000, avgPlacement: 3.85, top4Rate: 0.62, winRate: 0.17 }
+        }]
+      })
+    },
+    reactDecisionProvider: async ({ state }) => {
+      step += 1;
+      if (step === 1) {
+        return {
+          schemaVersion: "react-action.v1",
+          type: "ask_user",
+          question: "请问你遇到的是哪一个城邦/开局奇遇？",
+          missingFields: ["encounter"],
+          reasonCode: "missing_context"
+        };
+      }
+      if (step === 2) {
+        return {
+          schemaVersion: "react-action.v1",
+          type: "call_tool",
+          tool: "game_mechanics_tables",
+          arguments: { category: "encounters" },
+          purposeCode: "retrieve_current_statistics"
+        };
+      }
+      if (step === 3) {
+        return {
+          schemaVersion: "react-action.v1",
+          type: "call_tool",
+          tool: "comps_rankings",
+          arguments: {},
+          purposeCode: "retrieve_current_statistics"
+        };
+      }
+      return {
+        schemaVersion: "react-action.v1",
+        type: "finish",
+        answer: "当前赛季开局奇遇（玩家常称城邦）可按经济/高上限等类型匹配阵容，例如编舞师 · 阿狸（样本 18000，平均名次 3.85）。",
+        evidenceIds: state.evidence.map((e) => e.evidenceId),
+        reasonCode: "sufficient_evidence",
+        narrative: null
+      };
+    }
+  });
+
+  const firstTurn = await handleReactChatRequest({
+    input: "不同城邦开局 适合什么阵容",
+    seasonContextId: "set19-live",
+    locale: "zh-CN"
+  }, runtime, {
+    onProgress: (event) => {
+      if (event.type === "decision_rejected") rejectedCodes.push(event.data?.code);
+    }
+  });
+  assert.ok(rejectedCodes.includes("unnecessary_gameplay_narrowing"), JSON.stringify(rejectedCodes));
+  assert.equal(firstTurn.payload.status, "completed", JSON.stringify(firstTurn.payload));
+
+  // Verify second-turn "结合每个城邦来分析" after a prior ask_user also triggers clarification_loop_blocked
+  const loopCodes = [];
+  let loopStep = 0;
+  const loopRuntime = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    reactToolHandlers: {
+      comps_rankings: async () => ({
+        type: "comp_rankings",
+        source: "metatft",
+        updatedAt: freshNow,
+        resolution: { status: "unfiltered" },
+        results: [{
+          compId: "cluster:1901",
+          compositionRef: { compId: "cluster:1901", name: "编舞师 · 阿狸" },
+          stats: { games: 18000, avgPlacement: 3.85, top4Rate: 0.62, winRate: 0.17 }
+        }]
+      })
+    },
+    reactDecisionProvider: async ({ state }) => {
+      loopStep += 1;
+      if (loopStep === 1) {
+        return {
+          schemaVersion: "react-action.v1",
+          type: "ask_user",
+          question: "你想了解哪一种类型的城邦开局？",
+          missingFields: ["portal_type"],
+          reasonCode: "missing_context"
+        };
+      }
+      if (loopStep === 2) {
+        return {
+          schemaVersion: "react-action.v1",
+          type: "call_tool",
+          tool: "comps_rankings",
+          arguments: {},
+          purposeCode: "retrieve_current_statistics"
+        };
+      }
+      return {
+        schemaVersion: "react-action.v1",
+        type: "finish",
+        answer: "结合当前热门阵容，编舞师 · 阿狸（平均名次 3.85）适合经济与法系装备类开局奇遇。",
+        evidenceIds: [state.evidence[0].evidenceId],
+        reasonCode: "sufficient_evidence"
+      };
+    }
+  });
+  const secondTurn = await handleReactChatRequest({
+    input: "云顶之弈的城邦 你要结合每个城邦 来分析",
+    seasonContextId: "set19-live",
+    locale: "zh-CN",
+    messages: [
+      { role: "user", content: "不同城邦开局 适合什么阵容" },
+      { role: "assistant", content: "请问你具体想了解哪个城邦开局适合的阵容？" }
+    ]
+  }, loopRuntime, {
+    onProgress: (event) => {
+      if (event.type === "decision_rejected") loopCodes.push(event.data?.code);
+    }
+  });
+  assert.ok(loopCodes.includes("clarification_loop_blocked"), JSON.stringify(loopCodes));
+  assert.equal(secondTurn.payload.status, "completed", JSON.stringify(secondTurn.payload));
+});
+
+test("multi-augment opening comp choice, colloquial 那我玩天使, crest/crown augment synonyms, and TFT domain anchors work cleanly", async () => {
+  const augments = buildAugmentLookupDetails([
+    { apiName: "DA_19_Augment_ChoreographerCrest", name: "编舞师之徽", rarity: 2, desc: "获得 1 个编舞师纹章。" },
+    { apiName: "DA_19_Augment_ProdigyCrown", name: "天才之冕", rarity: 3, desc: "获得 1 个天才纹章。" },
+    { apiName: "DA_19_Augment_JazzCrest", name: "爵士乐之徽", rarity: 2, desc: "获得 1 个爵士乐纹章。" }
+  ]);
+  const catalog = createCatalog({ units: [], traits: [], items: [] });
+  const crestRes = queryEntityCatalog({
+    catalog,
+    details: { augments },
+    input: { entityType: "augment", filters: { names: ["编舞者之徽", "神童之冕", "爵士徽"] } }
+  });
+  assert.deepEqual(
+    crestRes.resolution.requests.map((r) => [r.status, r.candidates[0]?.apiName]),
+    [
+      ["resolved", "DA_19_Augment_ChoreographerCrest"],
+      ["resolved", "DA_19_Augment_ProdigyCrown"],
+      ["resolved", "DA_19_Augment_JazzCrest"]
+    ]
+  );
+
+  // Domain anchors for Jev dimensions
+  assert.equal(buildJevDimensionContext({ input: "我前期经常走出连败" }).domain, "tft");
+  assert.equal(buildJevDimensionContext({ input: "比如2-1要不要拉4" }).domain, "tft");
+  assert.equal(buildJevDimensionContext({ input: "不同城邦开局 适合什么阵容" }).domain, "tft");
+  assert.equal(buildJevDimensionContext({ input: "最新手机的数据怎么样" }).domain, "unknown");
+
+  // Multi-augment opening comp choice & colloquial "那我玩天使" block lazy narrowing ask_user
+  const freshNow = new Date().toISOString();
+  for (const [userInput, lazyQuestion] of [
+    ["开局爵士乐，摇滚恶魔，天才三个符文，选什么阵容", "请问你当前场上有哪几张低费打工牌？"],
+    ["那我玩天使", "请问你想了解凯尔（天使）的出装推荐还是阵容搭配？"]
+  ]) {
+    let step = 0;
+    const rejected = [];
+    const runtime = createSmallWindowRuntime({
+      cacheStore: new MemoryCacheStore(),
+      reactToolHandlers: {
+        comps_rankings: async () => ({
+          type: "comp_rankings",
+          source: "metatft",
+          updatedAt: freshNow,
+          resolution: { status: "unfiltered" },
+          results: [{
+            compId: "cluster:1905",
+            compositionRef: { compId: "cluster:1905", name: "五杀乐队 · 凯尔" },
+            stats: { games: 15200, avgPlacement: 3.92, top4Rate: 0.6, winRate: 0.16 }
+          }]
+        })
+      },
+      reactDecisionProvider: async ({ state }) => {
+        step += 1;
+        if (step === 1) {
+          return {
+            schemaVersion: "react-action.v1",
+            type: "ask_user",
+            question: lazyQuestion,
+            missingFields: ["subtopic"],
+            reasonCode: "missing_context"
+          };
+        }
+        if (step === 2) {
+          return {
+            schemaVersion: "react-action.v1",
+            type: "call_tool",
+            tool: "comps_rankings",
+            arguments: {},
+            purposeCode: "retrieve_current_statistics"
+          };
+        }
+        return {
+          schemaVersion: "react-action.v1",
+          type: "finish",
+          answer: "推荐五杀乐队 · 凯尔（样本 15200，平均名次 3.92，前四率 60%）。",
+          evidenceIds: [state.evidence[0].evidenceId],
+          reasonCode: "sufficient_evidence"
+        };
+      }
+    });
+    const res = await handleReactChatRequest({
+      input: userInput,
+      seasonContextId: "set19-live",
+      locale: "zh-CN"
+    }, runtime, {
+      onProgress: (event) => {
+        if (event.type === "decision_rejected") rejected.push(event.data?.code);
+      }
+    });
+    assert.ok(rejected.includes("unnecessary_gameplay_narrowing"), `${userInput}: ${JSON.stringify(rejected)}`);
+    assert.equal(res.payload.status, "completed", `${userInput}: ${JSON.stringify(res.payload)}`);
+  }
 });

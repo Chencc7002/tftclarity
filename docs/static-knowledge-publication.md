@@ -1,80 +1,63 @@
 # 静态知识向量发布
 
-补丁/人工知识复用现有 SemanticDocumentStore、buildSemanticIndex 和混合检索。
-本次不改变注册工具、Evidence 校验、Quick Task、ReAct 或动态知识入库权限。
+补丁公告（`riot_games` / `patch_note`）与人工维护静态知识（`user_maintained_knowledge` / `static_game_knowledge`）复用 `SemanticDocumentStore` 与混合检索链路，通过独立发布 CLI 构建并审计向量后原子写入语义索引库。该流程不改变注册工具、Evidence 校验、Quick Task、ReAct 或其他动态知识（视频、实时统计）的权限边界。
 
-## 当前缺口与迁移
+## CLI 入口与事务保证
 
-旧启动逻辑直接 upsert 文本，新增文档无向量，正文改变还会清空旧向量。
-原构建器/audit 的默认 list 只看到 S17；本次显式读取所有赛季，并以赛季+ID
-匹配向量、按赛季清理，防止 S18 重复计算或清理错误。
-旧 deploy-v2.md 已要求部署时构建，但实际公告发布记录仍依赖启动写入。
-主工作区公告当前到 18.3，不能用它覆盖现网 18.5：应在现网版本的隔离工作树
-移植本次实现，使用该版本完整公告生成器构建；不能直接部署主工作区。
+运行环境须使用 Node 24 并连接内部 `embedding` 服务（`bge-m3`，1024 维），禁止把索引正文临时发送至公网 embedding 接口。
 
-## 入口与保证
-
-Node 24，使用内部 embedding 服务；不要把索引正文临时发送给公网 provider。
-CLI 必须显式指定 season 和 mode，未知/重复参数拒绝。只拥有指定赛季/语言的
-riot_games patch_note 和 user_maintained_knowledge static_game_knowledge。
-不删除其他赛季、视频、机制、实时统计或描述文档。
+CLI 必须显式传入 `--season` 与 `--mode`（`--season=default` 会自动解析为代码当前的 `DEFAULT_SEASON_CONTEXT_ID`，即 `set19-live`；未知或重复参数直接拒绝）：
 
 ```sh
-node scripts/publish-static-knowledge.mjs --season=set18-live --mode=audit
-node scripts/publish-static-knowledge.mjs --season=set18-live --mode=shadow
-node scripts/publish-static-knowledge.mjs --season=set18-live --mode=publish
+node scripts/publish-static-knowledge.mjs --season=set19-live --mode=audit
+node scripts/publish-static-knowledge.mjs --season=set19-live --mode=shadow
+node scripts/publish-static-knowledge.mjs --season=set19-live --mode=publish
 ```
 
-shadow 在内存准备和审计候选，不发布正文或向量。publish 同样先准备全部向量，
-审计模型/维度/缺失/非有限值/零向量，然后 BEGIN IMMEDIATE，核对构建期间原记录
-未变化，在一个事务内写入完整内容+向量、移除已撤销的自有文档并记录发布元数据。
-失败回滚，原可用记录保留。正常重复发布 embedded=0；只有新文档、正文改变、
-模型改变或向量不合格时重新计算。metadata 变化更新记录但复用向量。
-默认 batch=4、维护任务 timeout=120000ms；不改线上问答超时。
-已在独立候选库生成向量时，可以传
-`--vector-cache-db=/app/.cache/semantic-candidate-20261031.sqlite` 复用已准备向量，
-减少正式发布的重复计算。只接受相同源正文/内容哈希/身份/模型/维度的向量，
-元数据仍取当前发布源，缺失缓存才调用 provider，最终候选全部重新审计。
+各模式职责与原子性约束：
 
-## 发布接入
+- `audit`：只读检查当前语义索引库内指定赛季/语言文档与当前代码源文档的一致性及向量完整性，不调用写入。
+- `shadow`：在内存中准备并审计候选文档与向量，验证 embedding 服务与维度一致性，不改写目标数据库。
+- `publish`：先准备全部候选向量并审计模型名、维度、缺失值、非有限值与零向量；全部通过后开启 `BEGIN IMMEDIATE` 事务，核对构建期间原表记录未被并发改写，在同一事务内写入完整正文与向量、清理该赛季已撤销的自有静态文档并记录发布元数据。任一步骤失败即完整回滚，保留原有可用记录。
+- 幂等复用：重复发布内容未变化的文档时 `embedded=0`；仅新增文档、正文哈希变化、模型变化或原向量不合格时重新计算；仅 `metadata` 变化时直接更新元数据并复用已有向量。
+- 作用域隔离：只管理指定 `season` 与 `locale` 下的 `patch_note` 和 `static_game_knowledge`，不删除其他赛季、攻略视频、机制数据集或实时统计文档。
+- 候选向量缓存复用：已在隔离候选库生成向量时，可附加 `--vector-cache-db=/path/to/candidate.sqlite`，仅当源正文、内容哈希、文档身份、模型与维度完全一致时复用缓存向量，最终候选仍须通过全量审计。
 
-先在与生产一致的隔离候选上跑测试，备份生产 SQLite（含 WAL 的一致性备份），
-保留旧镜像；执行 shadow 和固定问题向量/混合召回检查。通过后用 opt-in override
-作为正式发布门禁，它会先完成知识构建，再启动 app；构建失败不启动新版 app。
+## 生产 Compose 发布接入
+
+生产环境通过 `TFT_STATIC_RELEASE_SEASON` 指定发布赛季（当前正式服为 `set19-live`），配合 `deploy/compose.static-knowledge.yaml` 或宿主机 `compose.override.yaml` 中的 `knowledge-release` 一次性门禁服务运行：
 
 ```sh
-export TFT_STATIC_RELEASE_SEASON=set18-live
+export TFT_STATIC_RELEASE_SEASON=set19-live
 docker compose -f compose.yaml -f deploy/compose.static-knowledge.yaml build app knowledge-release
 docker compose -f compose.yaml -f deploy/compose.static-knowledge.yaml run --rm knowledge-release \
-  node scripts/publish-static-knowledge.mjs --season=set18-live --mode=shadow
+  node scripts/publish-static-knowledge.mjs --season=set19-live --mode=shadow
 docker compose -f compose.yaml -f deploy/compose.static-knowledge.yaml up -d app
 ```
 
-热补丁也必须从含新公告的候选镜像发布，沿用此流程。只需重建知识时可显式
-run --rm knowledge-release，但发布后要重启 app 刷新启动健康快照。
-`/api/runtime.semanticIndex.staticKnowledgeHealth.checkedAt` 是启动检查时间，
-不是持续实时审计；新 CLI audit 可随时检查当前数据库和当前源文档是否匹配。
+若宿主机使用 `compose.override.yaml` 固定不可变镜像标签（如 `tftclarity-app:set19-live-<sha>`），更新版本时必须将 `knowledge-release.image` 与 `app.image`、`worker.image`、`migrate.image` 同步更新为同一目标镜像，并确认 `knowledge-release.command` 的 `--season` 与当前默认正式服赛季（`set19-live`）一致；发布完成后重建或重启 `app` 以刷新进程启动时的健康检查快照。
 
-`TFT_AGENT_STATIC_KNOWLEDGE_MODE`：legacy 默认兼容旧启动同步；shadow 保留同步并
-报告健康；published 禁止启动写入这些静态知识，只读取已发布版本并检查。
-先 shadow 再 published，后者健康不合格时报告 degraded，仍可提供旧内容/词法检索。
-回滚可去掉 override 恢复 legacy（会恢复旧启动写入行为）；若需精确恢复原公告/
-向量，停 app 后恢复一致性索引备份，再用旧镜像启动。动态导入期间恢复整个库需
-额外核对备份后的动态记录，不能盲目覆盖。
+### `TFT_AGENT_STATIC_KNOWLEDGE_MODE` 运行模式
 
-## 观察与验收
+- `legacy`：兼容启动时自动同步静态文本的本地开发默认模式。
+- `shadow`：保留启动同步，同时输出静态知识向量健康检查快照。
+- `published`：生产正式发布模式；禁止 `app` 启动时改写静态知识正文或清空向量，仅只读加载已由 `knowledge-release` 发布的版本并执行启动健康审计。当审计发现缺失或不匹配时标记 `healthy: false` 并降级为已有内容/词法检索，不阻塞主服务启动。
 
-- enabled/model 只说明配置，不代表 embedding 服务健康或语料向量完整。
-- staticKnowledgeHealth 区分 missingEmbeddings、incompatibleEmbeddings、sourceMismatches。
-- retrieval 区分 vectorCandidateSearches、noVectorCandidates、embeddingErrors，及最终
-  vectorResultSearches/lexicalOnlySearches/emptySearches；计数为本进程累计，重启归零。
-- 精确实体/版本关键词继续参与正常混合重排；lexicalOnly 并不自动代表服务故障。
-- 真实召回需检查指定版本、实体、来源和 vector candidates；不能把向量完整等同回答准确。
+## 发布前检查与回滚
 
-准备好候选索引后，可在内部网络运行
-`node scripts/smoke-static-knowledge.mjs --live`。该脚本仅接受内部 embedding 主机的
-bge-m3，分别检查 18.5/18.3 绯红印记树怪、18.1 阿狸的纯向量候选与混合召回。
-它不调用生成模型，结果只能证明检索链路，不能证明答案准确率。
+- 发布前先在与生产一致的隔离候选上运行测试和 `--mode=shadow`，并对生产语义索引 SQLite 做含 WAL 的一致性备份，保留旧镜像。
+- 热补丁同样必须从包含新公告的候选镜像发布。只需重建知识时可单独 `run --rm knowledge-release`，完成后重建 `app` 以刷新启动健康快照。
+- 回滚：去掉静态知识 override（或改回 `TFT_AGENT_STATIC_KNOWLEDGE_MODE=legacy`）会恢复启动同步写入行为；若需精确恢复原公告与向量，停止 `app` 后恢复一致性索引备份，再用旧镜像启动。动态导入期间恢复整个库前，需额外核对备份后的动态记录。
+- 内部网络可运行 `node scripts/smoke-static-knowledge.mjs --live` 检查纯向量候选与混合召回；该脚本不调用生成模型，结果只证明检索链路，不证明回答准确率。
 
-专项测试覆盖失败不覆盖、事务回滚、并发更新拒绝、跨赛季同ID隔离、重复构建零计算、
-发布模式启动不改正文/向量、混合检索与故障计数。上线状态另记，代码完成不代表已上线。
+## 运行观测与健康验收
+
+管理员访问 `GET /api/runtime` 可查看 `runtime.semanticIndex`：
+
+- `staticKnowledgeMode`：当前运行模式（生产发布应为 `"published"`）。
+- `staticKnowledgeHealth`（启动快照；如需随时在线下/容器内复核，直接运行 `--mode=audit`）：
+  - `seasonContextId`：应等于当前默认赛季（`set19-live`）。
+  - `healthy`：全部文档正文哈希与向量通过校验时为 `true`。
+  - `documents`：已发布静态文档总数。
+  - `missingEmbeddings`、`incompatibleEmbeddings`、`sourceMismatches`：正式发布验收均须为 `0`。
+- `retrieval` 累计指标：区分 `vectorCandidateSearches`、`noVectorCandidates`、`embeddingErrors` 以及最终 `vectorResultSearches`、`lexicalOnlySearches`、`emptySearches`（进程级累计计数，容器重建后归零；精确版本/实体关键词命中的混合重排同样计入正常检索，不把向量完整直接等同于回答准确）。
