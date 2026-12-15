@@ -32,7 +32,12 @@ import {
   buildItemCatalogFromItemsResponse,
   classifyItemApiName
 } from "../src/data/item-catalog.js";
-import { buildAugmentLookupDetails } from "../src/data/communitydragon-entity-details.js";
+import {
+  buildAugmentLookupDetails,
+  buildPbeLookupDetails
+} from "../src/data/communitydragon-entity-details.js";
+import { createStructuredToolDefinitions } from "../src/agent/tools/definitions.js";
+import { evaluateModel } from "../scripts/benchmark-model-cost-quality.mjs";
 import { createTftToolHandlers } from "../src/domain/tft/tool-handler-factory.js";
 import { buildJevDimensionContext } from "../src/understanding/jev-intent-dimensions.js";
 import {
@@ -1262,4 +1267,250 @@ test("multi-augment opening comp choice, colloquial 那我玩天使, crest/crown
     assert.ok(rejected.includes("unnecessary_gameplay_narrowing"), `${userInput}: ${JSON.stringify(rejected)}`);
     assert.equal(res.payload.status, "completed", `${userInput}: ${JSON.stringify(res.payload)}`);
   }
+});
+
+test("resolveCompositionMention prefers multi-entity intersection over partial short identity on 阿狸锤石阵容 and 3-entity mentions", () => {
+  const catalog = createCatalog({
+    units: [
+      { apiName: "TFT19_Ahri", zhName: "阿狸", aliases: ["阿狸"] },
+      { apiName: "TFT19_Thresh", zhName: "锤石", aliases: ["锤石"] },
+      { apiName: "TFT19_Syndra", zhName: "辛德拉", aliases: ["辛德拉"] },
+      { apiName: "TFT19_Bard", zhName: "巴德", aliases: ["巴德"] }
+    ],
+    traits: [
+      { apiName: "DA_Maestro19", filterId: "DA_Maestro19_1", zhName: "古典乐", aliases: ["古典乐"] }
+    ],
+    items: []
+  });
+
+  const twoUnitRankings = {
+    candidates: [
+      {
+        compId: "cluster:only_ahri",
+        name: "阿狸",
+        patch: "current",
+        units: [{ apiName: "TFT19_Ahri", name: "阿狸" }],
+        traits: [],
+        coreBuilds: [{ unitApiName: "TFT19_Ahri", items: [], games: 1200 }],
+        stats: { games: 1200 },
+        source: { clusterId: "1", updatedAt: "2026-12-15T00:00:00Z" }
+      },
+      {
+        compId: "cluster:ahri_thresh",
+        name: "法师 · 辛德拉",
+        patch: "current",
+        units: [
+          { apiName: "TFT19_Ahri", name: "阿狸" },
+          { apiName: "TFT19_Thresh", name: "锤石" },
+          { apiName: "TFT19_Syndra", name: "辛德拉" }
+        ],
+        traits: [],
+        coreBuilds: [{ unitApiName: "TFT19_Syndra", items: [], games: 2400 }],
+        stats: { games: 2400 },
+        source: { clusterId: "2", updatedAt: "2026-12-15T00:00:00Z" }
+      }
+    ],
+    source: { updatedAt: "2026-12-15T00:00:00Z" },
+    warnings: []
+  };
+
+  const twoUnitRes = resolveCompositionMention(twoUnitRankings, {
+    mention: "阿狸锤石阵容",
+    catalog
+  });
+  assert.equal(twoUnitRes.resolution.status, "resolved");
+  assert.equal(twoUnitRes.resolution.matchedBy, "multi_entity_intersection");
+  assert.equal(twoUnitRes.results[0].compositionRef.compId, "cluster:ahri_thresh");
+
+  const threeEntityRankings = {
+    candidates: [
+      {
+        compId: "cluster:maestro_thresh_only",
+        name: "古典乐 · 锤石",
+        patch: "current",
+        units: [{ apiName: "TFT19_Thresh", name: "锤石" }],
+        traits: [{ apiName: "DA_Maestro19", filterId: "DA_Maestro19_1", name: "古典乐", tier: 1 }],
+        coreBuilds: [{ unitApiName: "TFT19_Thresh", items: [], games: 5000 }],
+        stats: { games: 5000 },
+        source: { clusterId: "3", updatedAt: "2026-12-15T00:00:00Z" }
+      },
+      {
+        compId: "cluster:maestro_thresh_bard",
+        name: "古典乐 · 锤石",
+        patch: "current",
+        units: [
+          { apiName: "TFT19_Thresh", name: "锤石" },
+          { apiName: "TFT19_Bard", name: "巴德" }
+        ],
+        traits: [{ apiName: "DA_Maestro19", filterId: "DA_Maestro19_1", name: "古典乐", tier: 1 }],
+        coreBuilds: [{ unitApiName: "TFT19_Thresh", items: [], games: 4000 }],
+        stats: { games: 4000 },
+        source: { clusterId: "4", updatedAt: "2026-12-15T00:00:00Z" }
+      }
+    ],
+    source: { updatedAt: "2026-12-15T00:00:00Z" },
+    warnings: []
+  };
+
+  const threeEntityRes = resolveCompositionMention(threeEntityRankings, {
+    mention: "古典乐锤石巴德阵容",
+    catalog
+  });
+  assert.equal(threeEntityRes.resolution.status, "resolved");
+  assert.equal(threeEntityRes.resolution.matchedBy, "multi_entity_intersection");
+  assert.equal(threeEntityRes.results[0].compositionRef.compId, "cluster:maestro_thresh_bard");
+});
+
+test("ReactLoop allows legitimate clarification after resolved prior clarifications while still blocking unresolved degraded loops", async () => {
+  const runtime = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    reactToolHandlers: {
+      comps_rankings: async () => ({
+        type: "comp_rankings",
+        source: "metatft",
+        updatedAt: "2026-12-15T00:00:00Z",
+        resolution: { status: "unfiltered" },
+        results: []
+      })
+    },
+    reactDecisionProvider: async () => ({
+      schemaVersion: "react-action.v1",
+      type: "ask_user",
+      question: "请问你想把哪套阵容里的哪张棋子替换掉？",
+      missingFields: ["composition", "target_unit"],
+      reasonCode: "missing_context"
+    })
+  });
+
+  const resolvedHistoryRes = await handleReactChatRequest({
+    input: "如果换一张卡会掉羁绊吗？",
+    seasonContextId: "set19-live",
+    locale: "zh-CN",
+    messages: [
+      { role: "user", content: "阿卡丽出装" },
+      { role: "assistant", content: "请问你指的是哪一个形态？", status: "clarification_required" },
+      { role: "user", content: "物理形态" },
+      { role: "assistant", content: "物理阿卡丽推荐饮血、泰坦、血手。", status: "completed" },
+      { role: "user", content: "天使怎么玩" },
+      { role: "assistant", content: "请问你想看哪套天使阵容？", status: "clarification_required" },
+      { role: "user", content: "迅击鼓手" },
+      { role: "assistant", content: "迅击鼓手凯尔核心装备为羊刀、科技枪。", status: "completed" }
+    ]
+  }, runtime);
+  assert.equal(resolvedHistoryRes.payload.status, "clarification_required");
+  assert.equal(resolvedHistoryRes.payload.terminationReason, "ask_user");
+
+  const unresolvedDegradedRes = await handleReactChatRequest({
+    input: "还是没懂怎么换",
+    seasonContextId: "set19-live",
+    locale: "zh-CN",
+    messages: [
+      { role: "user", content: "怎么换卡" },
+      { role: "assistant", content: "请问你想替换哪张棋子？", status: "clarification_required" },
+      { role: "user", content: "前排" },
+      { role: "assistant", content: "不再继续追问。当前数据工具暂未直接覆盖该细分问题。", status: "completed_with_warning" },
+      { role: "user", content: "再说说" },
+      { role: "assistant", content: "请问你想看哪套阵容的前排替换？", status: "clarification_required" }
+    ]
+  }, runtime);
+  assert.equal(unresolvedDegradedRes.payload.terminationReason, "clarification_loop_blocked");
+});
+
+test("buildPbeLookupDetails keeps live channel available when upstream metadata.patch is pbe while recording diagnostic mismatch", () => {
+  const samplePayload = (patch, release) => ({
+    _metadata: {
+      set: "TFTSet19",
+      patch,
+      release,
+      generated: "2026-12-01T09:41:07.660Z"
+    },
+    units: [{ apiName: "DA_Jhin19", name: "烬", shopUnit: true, cost: 4 }],
+    traits: [{ apiName: "DA_Maestro19", name: "古典乐", effects: [] }],
+    items: [{ apiName: "TFT_Item_InfinityEdge", name: "无尽之刃", composition: [] }]
+  });
+
+  const liveWithPbeMeta = buildPbeLookupDetails(
+    samplePayload("pbe", "rls-19.1.0.6056524.Set19.Shipping.pbe"),
+    { tftSet: "TFTSet19", locale: "zh_cn", channel: "latest" }
+  );
+  assert.equal(liveWithPbeMeta.units.size, 1);
+  assert.equal(liveWithPbeMeta.meta.channel, "latest");
+  assert.equal(liveWithPbeMeta.meta.upstreamPatch, "pbe");
+  assert.equal(liveWithPbeMeta.meta.upstreamPatchMismatch, true);
+  assert.deepEqual(liveWithPbeMeta.warnings, ["lookup_upstream_pbe_metadata_on_live_channel"]);
+
+  const liveWithCleanMeta = buildPbeLookupDetails(
+    samplePayload("19.1", "rls-19.1.0.Set19.Shipping.live"),
+    { tftSet: "TFTSet19", locale: "zh_cn", channel: "latest" }
+  );
+  assert.equal(liveWithCleanMeta.meta.upstreamPatch, "19.1");
+  assert.equal(liveWithCleanMeta.meta.upstreamPatchMismatch, undefined);
+  assert.deepEqual(liveWithCleanMeta.warnings, []);
+});
+
+test("benchmark-model-cost-quality defaults to set19-live, passes mock grounded finish, and counts retry tokens", async () => {
+  const toolCatalog = createStructuredToolDefinitions().map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema
+  }));
+
+  const dryRun = await evaluateModel("qwen3.7-flash", {
+    live: false,
+    endpoint: "https://mock.local/v1",
+    apiKey: "",
+    toolCatalog
+  });
+  assert.equal(dryRun.validRatePct, 100);
+  assert.equal(dryRun.toolMatchPct, 100, JSON.stringify(dryRun.mismatches));
+  assert.equal(dryRun.groundedFinishPct, 100, JSON.stringify(dryRun.mismatches));
+
+  let calls = 0;
+  const observedSeasons = new Set();
+  const retriedRun = await evaluateModel("qwen3.7-flash", {
+    live: false,
+    endpoint: "https://mock.local/v1",
+    apiKey: "",
+    toolCatalog,
+    fetchImpl: async (_url, init) => {
+      calls += 1;
+      const body = JSON.parse(init.body);
+      const firstUser = body.messages.find((m) => m.role === "user")?.content ?? "{}";
+      const parsedFirst = JSON.parse(firstUser);
+      if (parsedFirst?.seasonContextId) observedSeasons.add(parsedFirst.seasonContextId);
+      const isRetryTrigger = calls % 2 === 1;
+      return {
+        ok: true,
+        async json() {
+          return {
+            choices: [{
+              message: {
+                content: isRetryTrigger
+                  ? "{ malformed json"
+                  : JSON.stringify({
+                      schemaVersion: "react-action.v1",
+                      type: "finish",
+                      answer: "ok",
+                      evidenceIds: [],
+                      reasonCode: "direct_answer",
+                      narrative: null
+                    })
+              }
+            }],
+            usage: {
+              prompt_tokens: 1000,
+              prompt_cache_hit_tokens: 0,
+              prompt_cache_miss_tokens: 1000,
+              completion_tokens: 20
+            }
+          };
+        }
+      };
+    }
+  });
+  assert.deepEqual([...observedSeasons], ["set19-live"]);
+  assert.equal(calls, 24);
+  assert.equal(retriedRun.retries, 12);
+  assert.equal(retriedRun.tokens.uncached, 24000);
+  assert.equal(retriedRun.tokens.output, 480);
 });

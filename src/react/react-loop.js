@@ -498,6 +498,19 @@ function isAssistantClarificationMessage(message) {
   return hasQuestionMark && /(?:请问|你想了解|具体哪方面|哪一方面|哪个版本|哪一个|哪套阵容|是否指|是否是|是不是|还是|具体内容|which|do you mean)/iu.test(text);
 }
 
+function isAssistantDegradedFallbackMessage(message) {
+  if (!message || message.role !== "assistant") return false;
+  if (
+    message.status === "failed"
+    || message.status === "completed_with_warning"
+    || message.systemFallback === true
+  ) {
+    return true;
+  }
+  const text = String(message.content ?? message.text ?? "").trim();
+  return /^(?:不再继续追问|###\s*已确认的信息|连续步骤没有产生新的有效证据|系统已拦截重复)/u.test(text);
+}
+
 function priorAssistantClarificationInfo(request = {}) {
   const bridgeView = request.bridgeContext?.view ?? request.bridgeContext;
   const bridgeQuestion = String(bridgeView?.pendingClarification?.question ?? "").trim();
@@ -510,7 +523,7 @@ function priorAssistantClarificationInfo(request = {}) {
     if (!currentInput || lastContent === currentInput) endIndex -= 1;
   }
   let consecutive = 0;
-  let recentTotal = 0;
+  let unresolvedTotal = 0;
   let assistantSeen = 0;
   let stillConsecutive = true;
   let lastClarificationText = bridgeQuestion;
@@ -525,16 +538,21 @@ function priorAssistantClarificationInfo(request = {}) {
           lastClarificationText = String(message.content ?? message.text ?? "").trim();
         }
         if (stillConsecutive) consecutive += 1;
-        if (assistantSeen <= 4) recentTotal += 1;
+        if (assistantSeen <= 4) unresolvedTotal += 1;
         continue;
       }
       stillConsecutive = false;
-      if (assistantSeen >= 4) break;
+      if (isAssistantDegradedFallbackMessage(message)) {
+        if (assistantSeen >= 4) break;
+        continue;
+      }
+      // A normal completed assistant answer resolves prior clarifications; do not leak older history into new topics.
+      break;
     }
   }
   return {
     count: Math.max(consecutive, hasPendingBridgeClarification ? 1 : 0),
-    recentTotal: Math.max(recentTotal, hasPendingBridgeClarification ? 1 : 0),
+    unresolvedTotal: Math.max(unresolvedTotal, hasPendingBridgeClarification ? 1 : 0),
     lastClarificationText
   };
 }
@@ -572,8 +590,8 @@ function hasCurrentTurnAmbiguousResolution(ledger) {
 function repeatedClarificationLoopErrors(action, request = {}, ledger) {
   if (action?.type !== "ask_user") return [];
   if (hasCurrentTurnAmbiguousResolution(ledger)) return [];
-  const { count: priorClarifications, recentTotal, lastClarificationText } = priorAssistantClarificationInfo(request);
-  if (priorClarifications < 1 && recentTotal < 1) return [];
+  const { count: priorClarifications, unresolvedTotal, lastClarificationText } = priorAssistantClarificationInfo(request);
+  if (priorClarifications < 1 && unresolvedTotal < 1) return [];
   const userText = currentTurnUserText(request);
   const questionText = String(action.question ?? "");
   const isSubtopicNarrowing = action.reasonCode === "missing_context"
@@ -584,10 +602,10 @@ function repeatedClarificationLoopErrors(action, request = {}, ledger) {
   const hasConcreteFollowUpExample = /^(?:比如|例如|譬如|那我|我想|如果是)/u.test(userText.trim());
   if (
     priorClarifications >= 2
-    || recentTotal >= 2
+    || unresolvedTotal >= 2
     || isBroadOrAffirmativeUserReply(userText)
     || isCandidateReply
-    || (priorClarifications >= 1 && hasConcreteFollowUpExample && !hasCurrentTurnAmbiguousOrNotFoundEntity(ledger))
+    || (unresolvedTotal >= 1 && hasConcreteFollowUpExample && !hasCurrentTurnAmbiguousOrNotFoundEntity(ledger))
     || isSubtopicNarrowing
     || isRepeatedEntityConfirmation
   ) {

@@ -346,7 +346,24 @@ export function buildPbeLookupDetails(lookup, { tftSet, locale, channel = "pbe",
     throw Object.assign(new Error("当前赛季目录暂不可用"), { statusCode: 503, code: "pbe_catalog_unavailable" });
   }
   const url = `https://data.metatft.com/lookups/${tftSet}_${channel}_${locale}.json`;
-  const source = { season: tftSet, version: metadata.release, updatedAt: metadata.generated, url, sources: [url] };
+  const upstreamPatch = metadata?.patch != null ? String(metadata.patch) : null;
+  // MetaTFT's live ("latest") lookup payload may retain _metadata.patch === "pbe";
+  // keep the catalog available while recording provenance mismatch for diagnostics.
+  const upstreamPatchMismatch = !requirePbePatch && (
+    String(upstreamPatch ?? "").toLowerCase() === "pbe"
+    || /\.pbe\b/iu.test(String(metadata?.release ?? ""))
+  );
+  const warnings = upstreamPatchMismatch ? ["lookup_upstream_pbe_metadata_on_live_channel"] : [];
+  const source = {
+    season: tftSet,
+    channel,
+    version: metadata.release,
+    upstreamPatch,
+    ...(upstreamPatchMismatch ? { upstreamPatchMismatch: true } : {}),
+    updatedAt: metadata.generated,
+    url,
+    sources: [url]
+  };
   const units = new Map(lookup.units.filter(unit => unit.shopUnit && unit.apiName)
     .map(unit => [unit.apiName, lookupUnitDetail(unit.apiName, unit, source)]));
   const traits = new Map(lookup.traits.filter(trait => trait.apiName).map(trait => [trait.apiName, {
@@ -415,7 +432,7 @@ export function buildPbeLookupDetails(lookup, { tftSet, locale, channel = "pbe",
       resourceType: row.resourceType ?? null
     }]));
   const augments = buildAugmentLookupDetails(lookup.augments, source);
-  return { units, traits, items, augments, encounters, roles, meta: source };
+  return { units, traits, items, augments, encounters, roles, meta: source, warnings };
 }
 
 export function buildCommunityDragonEntityDetails(payloads = {}, options = {}) {

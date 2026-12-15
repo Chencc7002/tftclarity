@@ -920,6 +920,7 @@ export function createReactDecisionProvider(options = {}) {
       let lastError = null;
       const configuredMaxTokens = Math.max(200, Math.min(2400, Number(options.maxTokens ?? 1800)));
       for (let attempt = 1; attempt <= MAX_DECISION_ATTEMPTS; attempt += 1) {
+        terminalUsage = null;
         const tacticalPresentationScope = candidateProfile?.tacticalPresentationScope === true
           || options.tacticalPresentationScope === true;
         const guidanceOverride = candidateProfile?.guidance ?? null;

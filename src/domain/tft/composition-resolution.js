@@ -86,7 +86,49 @@ function multiEntityIntersectionScore(comp, catalog, query) {
   };
 }
 
-function matchScore(comp, catalog, query) {
+function collectKnownEntityAliases(candidates, catalog) {
+  const aliases = new Set();
+  for (const record of catalog?.unitByApiName?.values?.() ?? []) {
+    for (const alias of values(record)) {
+      if (isMatchableEntityAlias(alias)) aliases.add(alias);
+    }
+  }
+  for (const record of catalog?.traitByApiName?.values?.() ?? []) {
+    for (const alias of values(record)) {
+      if (isMatchableEntityAlias(alias)) aliases.add(alias);
+    }
+  }
+  for (const record of catalog?.traitByFilterId?.values?.() ?? []) {
+    for (const alias of values(record)) {
+      if (isMatchableEntityAlias(alias)) aliases.add(alias);
+    }
+  }
+  for (const comp of candidates ?? []) {
+    for (const unit of comp?.units ?? []) {
+      for (const alias of values(unitRecord(catalog, unit.apiName), [unit.name])) {
+        if (isMatchableEntityAlias(alias)) aliases.add(alias);
+      }
+    }
+    for (const trait of comp?.traits ?? []) {
+      for (const alias of values(traitRecord(catalog, trait), [trait.name])) {
+        if (isMatchableEntityAlias(alias)) aliases.add(alias);
+      }
+    }
+  }
+  return [...aliases];
+}
+
+function remainderHasUnmatchedEntity(query, matchedAlias, compOwnAliases, knownEntityAliases) {
+  let remainder = query.replace(matchedAlias, " ");
+  for (const own of compOwnAliases) {
+    if (remainder.includes(own)) remainder = remainder.replaceAll(own, " ");
+  }
+  const trimmed = remainder.trim();
+  if (!trimmed) return false;
+  return knownEntityAliases.some((entityAlias) => trimmed.includes(entityAlias));
+}
+
+function matchScore(comp, catalog, query, knownEntityAliases = []) {
   const identity = [...new Set([compact(comp.compId), compactIdentity(comp.name)].filter(Boolean))];
   const memberAliases = (comp.units ?? []).flatMap((unit) => (
     values(unitRecord(catalog, unit.apiName), [unit.apiName, unit.name])
@@ -95,11 +137,20 @@ function matchScore(comp, catalog, query) {
     values(traitRecord(catalog, trait), [trait.apiName, trait.filterId, trait.name])
   ));
   if (identity.includes(query)) return { score: 100, matchedBy: "composition_identity" };
-  if (identity.some((alias) => alias.includes(query) || query.includes(alias))) {
+  const compOwnAliases = [...new Set([...identity, ...memberAliases, ...traitAliases])]
+    .filter(isMatchableEntityAlias)
+    .sort((left, right) => right.length - left.length);
+  const hasPartialIdentity = identity.some((alias) => (
+    alias.includes(query)
+    || (query.includes(alias) && !remainderHasUnmatchedEntity(query, alias, compOwnAliases, knownEntityAliases))
+  ));
+  const intersection = multiEntityIntersectionScore(comp, catalog, query);
+  if (intersection && (!hasPartialIdentity || intersection.score > 90)) {
+    return intersection;
+  }
+  if (hasPartialIdentity) {
     return { score: 90, matchedBy: "composition_identity_partial" };
   }
-  const intersection = multiEntityIntersectionScore(comp, catalog, query);
-  if (intersection) return intersection;
   if (memberAliases.includes(query)) return { score: 70, matchedBy: "member_alias" };
   if (traitAliases.includes(query)) return { score: 65, matchedBy: "trait_alias" };
   if (memberAliases.some((alias) => alias.includes(query) || query.includes(alias))) {
@@ -208,8 +259,9 @@ export function resolveCompositionMention(rankings, options = {}) {
     ? Math.max(1, Math.min(5, Math.floor(requestedLimit)))
     : 5;
   const query = compact(options.mention);
+  const knownEntityAliases = query ? collectKnownEntityAliases(candidates, options.catalog) : [];
   const scored = query
-    ? candidates.map((comp) => ({ comp, ...matchScore(comp, options.catalog, query) }))
+    ? candidates.map((comp) => ({ comp, ...matchScore(comp, options.catalog, query, knownEntityAliases) }))
       .filter((entry) => Number.isFinite(entry.score))
       .sort((left, right) => right.score - left.score
         || Number(right.comp.stats?.games ?? 0) - Number(left.comp.stats?.games ?? 0)
