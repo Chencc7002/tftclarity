@@ -1514,3 +1514,309 @@ test("benchmark-model-cost-quality defaults to set19-live, passes mock grounded 
   assert.equal(retriedRun.tokens.uncached, 24000);
   assert.equal(retriedRun.tokens.output, 480);
 });
+
+test("quickTask never invokes llmControlledPlanner or turnDeltaProvider on cold cache misses", async () => {
+  let llmPlannerCalls = 0;
+  let turnDeltaCalls = 0;
+  let observedOptions = null;
+
+  const fakeLlmPlanner = async () => {
+    llmPlannerCalls += 1;
+    throw new Error("quickTask must not invoke LLM controlledPlanner");
+  };
+  fakeLlmPlanner.plannerKind = "llm";
+  fakeLlmPlanner.model = "test-llm-planner";
+
+  const deterministicFallback = async () => null;
+  deterministicFallback.plannerKind = "deterministic";
+
+  const runtime = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    catalog: createCatalog(),
+    fetchItems: false,
+    controlledPlanner: fakeLlmPlanner,
+    controlledPlannerFallback: deterministicFallback,
+    turnDeltaProvider: async () => {
+      turnDeltaCalls += 1;
+      throw new Error("quickTask must not invoke turnDeltaProvider");
+    },
+    recommendForInputImpl: async (_input, options) => {
+      observedOptions = options;
+      return {
+        type: "comp_rankings",
+        query: { intent: "comp_rankings", days: 3, patch: "current", queue: "1100" },
+        rankings: { overall: [] },
+        text: "热门阵容排行",
+        source: { provider: "MetaTFT", updatedAt: new Date().toISOString() },
+        cache: { query: { hit: false } }
+      };
+    }
+  });
+
+  const { statusCode, payload } = await handleRecommendRequest({
+    input: "当前热门阵容",
+    seasonContextId: "set19-live",
+    deferConclusion: true,
+    quickTask: {
+      schemaVersion: "quick-task.v1",
+      requestId: "qt-det-planner-1",
+      id: "comp-rankings",
+      operation: "comp_rankings",
+      arguments: {}
+    }
+  }, runtime);
+
+  assert.equal(statusCode, 200);
+  assert.equal(llmPlannerCalls, 0);
+  assert.equal(turnDeltaCalls, 0);
+  assert.equal(observedOptions.controlledPlanner, deterministicFallback);
+  assert.equal(observedOptions.controlledPlannerFallback, null);
+  assert.equal(observedOptions.turnDeltaProvider, null);
+  assert.equal(payload.meta?.llmUsed, false);
+});
+
+test("createReactDecisionProvider enforces base timeout on step 1 and synthesisTimeoutMs after tool evidence, and bare client ping short-circuits", async () => {
+  const delayedProvider = createReactDecisionProvider({
+    endpoint: "https://mock.local/v1/chat/completions",
+    model: "doubao-seed-2-0-mini",
+    timeoutMs: 35,
+    synthesisTimeoutMs: 220,
+    fetchImpl: (_url, init) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        resolve({
+          ok: true,
+          async json() {
+            return {
+              choices: [{
+                message: {
+                  content: JSON.stringify({
+                    schemaVersion: "react-action.v1",
+                    type: "finish",
+                    answer: "综合阵容推荐如下。",
+                    evidenceIds: ["ev_1"],
+                    reasonCode: "sufficient_evidence",
+                    narrative: null
+                  })
+                }
+              }],
+              usage: { prompt_tokens: 9000, completion_tokens: 120 }
+            };
+          }
+        });
+      }, 80);
+      init.signal?.addEventListener("abort", () => {
+        clearTimeout(timer);
+        reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+      }, { once: true });
+    })
+  });
+
+  await assert.rejects(
+    () => delayedProvider({
+      question: "热门阵容",
+      seasonContextId: "set19-live",
+      toolCatalog: [],
+      state: { observations: [], evidence: [] }
+    }),
+    /timed out after 35ms/u
+  );
+
+  const step2Result = await delayedProvider({
+    question: "热门阵容",
+    seasonContextId: "set19-live",
+    toolCatalog: [],
+    state: {
+      observations: [{ type: "tool_result", tool: "comps_rankings", evidenceId: "ev_1" }],
+      evidence: [{ evidenceId: "ev_1", temporalStatus: "current" }]
+    }
+  });
+  assert.equal(step2Result.action.type, "finish");
+  assert.equal(step2Result.action.reasonCode, "sufficient_evidence");
+
+  let llmCalls = 0;
+  const runtime = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    reactDecisionProvider: async () => {
+      llmCalls += 1;
+      throw new Error("bare client ping must not invoke LLM");
+    }
+  });
+  const bareRes = await handleReactChatRequest({
+    input: "金铲铲",
+    seasonContextId: "set19-live",
+    locale: "zh-CN"
+  }, runtime);
+  assert.equal(bareRes.statusCode, 200);
+  assert.equal(llmCalls, 0);
+  assert.equal(bareRes.payload.status, "completed");
+  assert.equal(bareRes.payload.answerOrigin, "system_greeting");
+});
+
+test("compactEvidenceValueForModel compacts game_mechanics_tables encounters while preserving source object and reward table lists", () => {
+  const rawEncounters = {
+    schemaVersion: "metatft-tables.v1",
+    type: "game_mechanics_tables",
+    category: "encounters",
+    scope: { seasonContextId: "set19-live", tftSet: "TFTSet19", locale: "zh-CN" },
+    source: {
+      provider: "MetaTFT",
+      sourceType: "metatft_tables",
+      sourceId: "https://data.metatft.com/lookups/TFTSet19_latest_tables.json",
+      updatedAt: "2026-12-15T00:00:00.000Z"
+    },
+    updatedAt: "2026-12-15T00:00:00.000Z",
+    encounters: {
+      rounds: ["1-1"],
+      count: 1,
+      encounters: [{
+        apiName: "DA_Encounter_Prismatic",
+        name: "棱彩交响",
+        enName: "Prismatic Symphony",
+        description: "<br>本局所有强化符文均变为<b>棱彩阶</b>，适合高上限九五与多核羁绊体系。" + "额外背景描述".repeat(25),
+        championHint: null
+      }]
+    }
+  };
+
+  const compacted = compactEvidenceValueForModel(rawEncounters);
+  assert.equal(compacted.schemaVersion, undefined);
+  assert.equal(compacted.source.sourceId, undefined);
+  assert.equal(compacted.encounters.encounters[0].enName, undefined);
+  assert.equal(compacted.encounters.encounters[0].championHint, undefined);
+  assert.equal(compacted.encounters.encounters[0].description.includes("<"), false);
+  assert.ok(compacted.encounters.encounters[0].description.length <= 100);
+  // Original evidence object remains intact for frontend & validator consumers
+  assert.equal(rawEncounters.encounters.encounters[0].enName, "Prismatic Symphony");
+
+  const tableList = compactEvidenceValueForModel({
+    schemaVersion: "metatft-tables.v1",
+    type: "game_mechanics_tables",
+    category: "trait_rewards",
+    status: "table_list",
+    availableRewardTables: ["heartsteel", "eight_bit"],
+    source: { provider: "MetaTFT", updatedAt: "2026-12-15T00:00:00.000Z" },
+    updatedAt: "2026-12-15T00:00:00.000Z"
+  });
+  assert.deepEqual(tableList.availableRewardTables, ["heartsteel", "eight_bit"]);
+});
+
+test("ReactLoop blocks post-tool portal narrowing and zero-tool single-trait emblem narrowing", async () => {
+  let portalCalls = 0;
+  const portalRuntime = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    reactToolHandlers: {
+      game_mechanics_tables: async () => ({
+        type: "game_mechanics_tables",
+        category: "encounters",
+        source: { provider: "MetaTFT", updatedAt: "2026-12-15T00:00:00.000Z" },
+        updatedAt: "2026-12-15T00:00:00.000Z",
+        encounters: {
+          rounds: ["1-1"],
+          count: 1,
+          encounters: [{ apiName: "DA_Enc_1", name: "黄金开局", description: "提供额外金币" }]
+        }
+      })
+    },
+    reactDecisionProvider: async ({ state }) => {
+      portalCalls += 1;
+      if (portalCalls === 1) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "call_tool",
+            tool: "game_mechanics_tables",
+            arguments: { category: "encounters" },
+            purposeCode: "retrieve_supporting_knowledge"
+          }
+        };
+      }
+      if (portalCalls === 2) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "ask_user",
+            question: "请问你想了解具体哪个城邦的分析？",
+            missingFields: ["encounter"],
+            reasonCode: "missing_context"
+          }
+        };
+      }
+      const evId = state.evidence?.[0]?.evidenceId;
+      return {
+        action: {
+          schemaVersion: "react-action.v1",
+          type: "finish",
+          answer: "经济类城邦（如黄金开局）提供额外金币，适合快速拉人口运营。",
+          evidenceIds: [evId],
+          reasonCode: "sufficient_evidence",
+          narrative: null
+        }
+      };
+    }
+  });
+
+  const portalRes = await handleReactChatRequest({
+    input: "云顶之弈的城邦 你要结合每个城邦 来分析",
+    seasonContextId: "set19-live",
+    locale: "zh-CN"
+  }, portalRuntime);
+  assert.equal(portalCalls, 3);
+  assert.equal(portalRes.payload.status, "completed");
+
+  let traitCalls = 0;
+  const traitRuntime = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    reactToolHandlers: {
+      comps_rankings: async () => ({
+        type: "composition_rankings",
+        source: { provider: "MetaTFT", updatedAt: "2026-12-15T00:00:00.000Z" },
+        updatedAt: "2026-12-15T00:00:00.000Z",
+        results: [{ compId: "c1", name: "编舞者 卡莎", stats: { games: 320, avgPlacement: 4.05, top4Rate: 0.56, winRate: 0.14 } }]
+      })
+    },
+    reactDecisionProvider: async ({ state }) => {
+      traitCalls += 1;
+      if (traitCalls === 1) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "ask_user",
+            question: "请问你想看编舞者纹章的哪套具体阵容？",
+            missingFields: ["composition"],
+            reasonCode: "missing_context"
+          }
+        };
+      }
+      if (traitCalls === 2) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "call_tool",
+            tool: "comps_rankings",
+            arguments: { mention: "编舞者" },
+            purposeCode: "retrieve_current_statistics"
+          }
+        };
+      }
+      const evId = state.evidence?.[0]?.evidenceId;
+      return {
+        action: {
+          schemaVersion: "react-action.v1",
+          type: "finish",
+          answer: "编舞者纹章推荐搭配编舞者 卡莎阵容。",
+          evidenceIds: [evId],
+          reasonCode: "sufficient_evidence",
+          narrative: null
+        }
+      };
+    }
+  });
+
+  const traitRes = await handleReactChatRequest({
+    input: "编舞者纹章玩什么阵容",
+    seasonContextId: "set19-live",
+    locale: "zh-CN"
+  }, traitRuntime);
+  assert.equal(traitCalls, 3);
+  assert.equal(traitRes.payload.status, "completed");
+});

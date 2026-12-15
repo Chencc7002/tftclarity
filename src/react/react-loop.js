@@ -433,17 +433,25 @@ function unnecessaryGameplayNarrowingGuidance(action, request = {}, ledger, avai
   const calledTools = new Set(currentEntries.map((entry) => entry.toolName));
   const hasTool = (name) => availableToolNames.has(name) && typeof handlers?.[name] === "function";
 
-  if (
-    /(?:城邦|开局奇遇|传送门)/u.test(userText)
-    && (
-      (hasTool("game_mechanics_tables") && !calledTools.has("game_mechanics_tables"))
-      || (/(?:阵容|玩什么|适合)/u.test(userText) && hasTool("comps_rankings") && !calledTools.has("comps_rankings"))
-    )
-  ) {
-    return {
-      error: "opening portal/encounter queries must retrieve game_mechanics_tables(category='encounters') instead of asking narrowing questions first",
-      repairInstruction: "In TFT terminology, 城邦 / 城邦开局 / 传送门 refers to the active season's opening encounters (开局奇遇). Do NOT ask the user to specify a single portal/encounter — immediately call game_mechanics_tables with category='encounters' (and comps_rankings({}) if composition suitability is requested) and analyze by encounter category."
-    };
+  if (/(?:城邦|开局奇遇|传送门)/u.test(userText)) {
+    const needsMechanicsTable = hasTool("game_mechanics_tables") && !calledTools.has("game_mechanics_tables");
+    const needsCompsRankings = /(?:阵容|玩什么|适合|推荐|强力|强势|上分)/u.test(userText)
+      && hasTool("comps_rankings")
+      && !calledTools.has("comps_rankings");
+    if (needsMechanicsTable || needsCompsRankings) {
+      return {
+        error: "opening portal/encounter queries must retrieve game_mechanics_tables(category='encounters') instead of asking narrowing questions first",
+        repairInstruction: "In TFT terminology, 城邦 / 城邦开局 / 传送门 refers to the active season's opening encounters (开局奇遇). Do NOT ask the user to specify a single portal/encounter — immediately call game_mechanics_tables with category='encounters' (and comps_rankings({}) if composition suitability is requested) and analyze by encounter category."
+      };
+    }
+    const asksBroadEncounterOverview = /(?:不同|每个|各个|什么|哪些|所有).{0,8}(?:城邦|奇遇|传送门)|结合.{0,8}(?:城邦|奇遇|传送门)/u.test(userText);
+    const asksUserToPickOneEncounter = /(?:哪(?:一)?(?:个|种|类)|具体).{0,12}(?:城邦|奇遇|传送门)/u.test(questionText);
+    if (asksBroadEncounterOverview && asksUserToPickOneEncounter && calledTools.has("game_mechanics_tables")) {
+      return {
+        error: "broad portal/encounter overview must finish from retrieved encounters evidence instead of asking the user to pick one portal",
+        repairInstruction: "You have already retrieved the active season's opening encounters (and composition rankings if applicable). Do NOT ask the user to pick a single portal/encounter. Finish immediately with reasonCode='sufficient_evidence', grouping the encounters by effect type (economy/gold, item/artifact/emblem, prismatic/augment, tempo) and mapping them to matching meta archetypes."
+      };
+    }
   }
 
   if (
@@ -472,13 +480,17 @@ function unnecessaryGameplayNarrowingGuidance(action, request = {}, ledger, avai
   }
 
   if (
-    /(?:[，,、和与或]\s*[\p{Script=Han}A-Za-z]{2,12}){1,}.*(?:符文|海克斯|强化|纹章|转职).*(?:选什么|玩什么|哪套|推荐).*阵容/u.test(userText)
+    (
+      /(?:[，,、和与或]\s*[\p{Script=Han}A-Za-z]{2,12}){1,}.*(?:符文|海克斯|强化|纹章|转职).*(?:选什么|玩什么|哪套|推荐).*阵容/u.test(userText)
+      || /^[\p{Script=Han}A-Za-z0-9]{2,12}(?:纹章|转职)?(?:玩什么|选什么|适合什么|最强|胜率最高|前四率最高)的?阵容/u.test(userText.trim())
+    )
     && hasTool("comps_rankings")
     && !calledTools.has("comps_rankings")
+    && !hasCurrentTurnAmbiguousOrNotFoundEntity(ledger)
   ) {
     return {
-      error: "multi-option opening augment/emblem composition questions must query comps_rankings before asking narrowing questions",
-      repairInstruction: "The user provided multiple opening augment/emblem choices and asked which composition to pick. Call comps_rankings({}) (or per trait) to compare the current meta strength of compositions matching those traits and give a direct recommendation instead of asking narrowing questions."
+      error: "trait/emblem or multi-option augment composition questions must query comps_rankings before asking narrowing questions",
+      repairInstruction: "The user asked which composition fits specific trait/emblem/augment choices or has the highest win rate. Call comps_rankings (with the concise trait mention or {} for broad comparison) to ground your recommendation in current meta statistics instead of asking zero-tool narrowing questions."
     };
   }
 

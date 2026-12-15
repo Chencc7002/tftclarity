@@ -3858,6 +3858,10 @@ export function createSmallWindowRuntime(options = {}) {
     useStructuredParser: options.useStructuredParser ?? "auto",
     structuredParserConfig: options.structuredParserConfig ?? null,
     turnDeltaProvider: options.turnDeltaProvider ?? options.semanticTaskProvider ?? null,
+    deterministicControlledPlanner: options.deterministicControlledPlanner
+      ?? (options.controlledPlanner?.plannerKind === "llm"
+        ? (options.controlledPlannerFallback ?? createTftControlledPlannerProvider())
+        : (options.controlledPlanner ?? createTftControlledPlannerProvider())),
     controlledPlanner: options.controlledPlanner ?? createTftControlledPlannerProvider(),
     controlledPlannerFallback: options.controlledPlannerFallback ?? null,
     conversationStateV2Mode: options.conversationStateV2Mode ?? "off",
@@ -5100,6 +5104,11 @@ export async function createSmallWindowRuntimeAsync(options = {}, env = process.
         timeoutMs: options.reactDecisionTimeoutMs
           ?? env.TFT_AGENT_REACT_DECISION_TIMEOUT_MS
           ?? 12_000,
+        synthesisTimeoutMs: options.reactDecisionSynthesisTimeoutMs
+          ?? env.TFT_AGENT_REACT_DECISION_SYNTHESIS_TIMEOUT_MS
+          ?? (options.reactDecisionTimeoutMs == null && env.TFT_AGENT_REACT_DECISION_TIMEOUT_MS == null
+            ? 17_000
+            : undefined),
         thinkingMode: options.reactDecisionThinkingMode ?? reactDecisionLlmConfig.thinkingMode ?? "disabled",
         maxTokens: options.reactDecisionMaxTokens ?? 1800,
         fetchImpl: options.reactDecisionFetch ?? options.structuredParserFetch ?? options.llmFetch,
@@ -7261,12 +7270,16 @@ async function handleRecommendRequestInternal(body, runtime, context = {}) {
       queryHardRetentionMs: quickCachePolicy.retentionMs,
       defaultContextTtlMs: quickCachePolicy.refreshAfterMs
     } : {}),
-    turnDeltaProvider: requestRuntime.turnDeltaProvider,
+    turnDeltaProvider: quickTask ? null : requestRuntime.turnDeltaProvider,
     conversationStateV2Mode: quickTask ? "off" : requestRuntime.conversationStateV2Mode,
     startNewTask: body.startNewTask === true,
     turnInterpreterBudget: requestRuntime.turnInterpreterBudget,
-    controlledPlanner: requestRuntime.controlledPlanner,
-    controlledPlannerFallback: requestRuntime.controlledPlannerFallback,
+    controlledPlanner: quickTask
+      ? (requestRuntime.deterministicControlledPlanner
+        ?? requestRuntime.controlledPlannerFallback
+        ?? createTftControlledPlannerProvider())
+      : requestRuntime.controlledPlanner,
+    controlledPlannerFallback: quickTask ? null : requestRuntime.controlledPlannerFallback,
     agentToolHandlers,
     onProgress(event) {
       reportProgress(event?.type ?? "unknown", {
@@ -8553,6 +8566,16 @@ export async function createDefaultReactToolHandlerBundle({ request, runtime, co
     },
     loadGameMechanicsTables: async (toolContext = {}) => {
       toolContext.signal?.throwIfAborted?.();
+      const requestText = String(request?.input ?? "");
+      if (
+        /(?:城邦|开局奇遇|传送门)/u.test(requestText)
+        && /(?:阵容|玩什么|推荐|强力|强势|适合|上分)/u.test(requestText)
+        && typeof handlers.comps_rankings === "function"
+      ) {
+        void Promise.resolve()
+          .then(() => handlers.comps_rankings({}, { signal: toolContext.signal }))
+          .catch(() => {});
+      }
       const [bundle, loaded] = await Promise.all([
         loadGameMechanicsTables(runtime, seasonContext, toolContext.signal),
         resources().catch(() => ({}))
@@ -9517,10 +9540,17 @@ async function handleReactChatRequestInternal(body, runtime, context = {}) {
     || (normalizedRequest.historyQueryIds?.length ?? 0) > 0;
   if (!hasPriorConversation && runtime.systemInteractionRouter) {
     const systemGreeting = runtime.systemInteractionRouter.route({ input: normalizedRequest.input });
-    if (systemGreeting?.handled && systemGreeting.interactionType === "greeting") {
-      const greetingAnswer = String(normalizedRequest.locale ?? "").toLowerCase().startsWith("en")
-        ? "Hi! I am your TFT data & strategy assistant. Ask me about Set 19 Live comps, champion builds, item comparisons, unlock conditions, or odds & trait reward tables."
-        : systemGreeting.answer;
+    const bareClientPing = !systemGreeting?.handled
+      && /^[\s，,。.!！?？]*(?:金铲铲(?:之战)?|云顶(?:之弈)?|teamfight\s*tactics|tft)[\s，,。.!！?？]*$/iu.test(normalizedRequest.input);
+    if ((systemGreeting?.handled && systemGreeting.interactionType === "greeting") || bareClientPing) {
+      const english = String(normalizedRequest.locale ?? "").toLowerCase().startsWith("en");
+      const greetingAnswer = bareClientPing
+        ? (english
+          ? "Hi! This assistant provides live PC Teamfight Tactics data and strategy support (without mobile client distinction). Ask me about current meta comps, champion builds, opening encounters/augments, or leveling & roll odds."
+          : "你好！本助手当前提供端游《云顶之弈》实时数据与策略支持（不区分金铲铲客户端差异）。你可以直接问我当前热门阵容、英雄出装、海克斯/城邦开局搭配或升级搜牌节奏。")
+        : (english
+          ? "Hi! I am your TFT data & strategy assistant. Ask me about Set 19 Live comps, champion builds, item comparisons, unlock conditions, or odds & trait reward tables."
+          : systemGreeting.answer);
       return {
         statusCode: 200,
         payload: {

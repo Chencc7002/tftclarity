@@ -138,9 +138,59 @@ function compactCompositionRow(row, hasTopLevelSource) {
   return compacted;
 }
 
+function compactEncounterDescription(raw) {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw
+    .replace(/<[^>]+>/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!cleaned) return null;
+  return cleaned.length > 100 ? `${cleaned.slice(0, 99)}…` : cleaned;
+}
+
+function compactGameMechanicsTables(value) {
+  const compacted = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (TOP_LEVEL_STRIP_KEYS.has(key) || RECURSIVE_STRIP_KEYS.has(key)) continue;
+    if (key === "schemaVersion") continue;
+    if (key === "availableRewardTables" && value.status === "found") continue;
+    if (key === "source" && entry && typeof entry === "object") {
+      compacted.source = {
+        provider: entry.provider ?? "MetaTFT",
+        updatedAt: entry.updatedAt ?? value.updatedAt ?? null
+      };
+      continue;
+    }
+    if (key === "encounters" && entry && typeof entry === "object" && !Array.isArray(entry)) {
+      const rows = Array.isArray(entry.encounters) ? entry.encounters : [];
+      compacted.encounters = {
+        ...(entry.rounds ? { rounds: entry.rounds } : {}),
+        count: entry.count ?? rows.length,
+        encounters: rows.map((row) => {
+          if (!row || typeof row !== "object") return row;
+          const desc = compactEncounterDescription(row.description);
+          const item = {
+            apiName: row.apiName,
+            name: row.name ?? row.enName ?? row.apiName
+          };
+          if (desc) item.description = desc;
+          if (row.championHint) item.championHint = row.championHint;
+          return item;
+        })
+      };
+      continue;
+    }
+    compacted[key] = compactNestedValue(entry, 1);
+  }
+  return compacted;
+}
+
 export function compactEvidenceValueForModel(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   const resultType = String(value.type ?? "");
+  if (resultType === "game_mechanics_tables") {
+    return compactGameMechanicsTables(value);
+  }
   const stripMeta = STATS_META_STRIP_TYPES.has(resultType);
   const omitDuplicateImproving = resultType === "comp_trends"
     && sameCompIdSequence(value.rising, value.improving);

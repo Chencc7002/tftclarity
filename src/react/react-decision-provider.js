@@ -882,6 +882,17 @@ function normalizedUsage(payload = {}) {
   };
 }
 
+function hasCurrentTurnToolEvidence(request = {}) {
+  const observations = Array.isArray(request?.state?.observations)
+    ? request.state.observations
+    : [];
+  if (observations.some((obs) => obs?.type === "tool_result" || Boolean(obs?.evidenceId))) {
+    return true;
+  }
+  const evidence = Array.isArray(request?.state?.evidence) ? request.state.evidence : [];
+  return evidence.some((entry) => entry && entry.temporalStatus !== "historical");
+}
+
 export function createReactDecisionProvider(options = {}) {
   if (!options.endpoint) throw new TypeError("createReactDecisionProvider requires endpoint");
   if (!options.model) throw new TypeError("createReactDecisionProvider requires model");
@@ -901,7 +912,11 @@ export function createReactDecisionProvider(options = {}) {
 
   const provider = async function reactDecisionProvider(request = {}, context = {}) {
     const startedAt = performance.now();
-    const timeoutMs = Math.max(1, Number(options.timeoutMs ?? 25_000));
+    const baseTimeoutMs = Math.max(1, Number(options.timeoutMs ?? 25_000));
+    const synthesisTimeoutMs = options.synthesisTimeoutMs != null
+      ? Math.max(baseTimeoutMs, Number(options.synthesisTimeoutMs))
+      : baseTimeoutMs;
+    const timeoutMs = hasCurrentTurnToolEvidence(request) ? synthesisTimeoutMs : baseTimeoutMs;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     const externalSignal = context.signal;
