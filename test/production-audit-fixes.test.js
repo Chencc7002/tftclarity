@@ -12,6 +12,7 @@ import {
 } from "../src/core/normalizer.js";
 import { queryEntityCatalog } from "../src/domain/tft/entity-catalog-query.js";
 import { validateFinishAction } from "../src/react/termination-policy.js";
+import { buildPatchDetailAnswer } from "../src/react/patch-summary-answer.js";
 import { buildPartialEvidenceAnswer } from "../src/react/partial-evidence-answer.js";
 import { EvidenceLedger } from "../src/react/evidence-ledger.js";
 import {
@@ -49,6 +50,61 @@ import {
   handleReactChatRequest,
   handleRecommendRequest
 } from "../src/app/small-window-server.js";
+
+test("single patch stat answers bind both values to one cited change, with shadow and off controls", async () => {
+  const examples = [
+    ["19.2更新公告中阿萝拉闪烁距离从几格改为几格？请只查官方公告。", "6格调整为4格", "10 → 4"],
+    ["19.2更新公告里纳什之牙攻速从多少改到多少？", "30% → 45%", "10% → 15%"],
+    ["19.1热补丁阿狸的狐火伤害怎么调整的？", "28/42 AP → 27/40 AP", "28/42 AP → 27/40 AP"]
+  ];
+  for (const [input, answer, expected] of examples) {
+    for (const mode of ["shadow", "enforce", "off"]) {
+      const events = [];
+      const runtime = createSmallWindowRuntime({
+        cacheStore: new MemoryCacheStore(), patchDetailMode: mode,
+        reactDecisionProvider: async ({ state }) => {
+          const entry = state.evidence.find(e => e.toolName === "patch_facts");
+          return entry ? {
+            schemaVersion: "react-action.v1", type: "finish", answer,
+            reasonCode: "sufficient_evidence", evidenceIds: [entry.evidenceId]
+          } : {
+            schemaVersion: "react-action.v1", type: "call_tool", tool: "patch_facts",
+            arguments: { patch: input.slice(0, 4), locale: "zh-CN" }, purposeCode: "retrieve_supporting_knowledge"
+          };
+        }
+      });
+      const { payload } = await handleReactChatRequest({
+        input, locale: "zh-CN", seasonContextId: "set19-live", startNewTask: true
+      }, runtime, { onProgress: e => events.push(e) });
+      const observed = events.find(e => e.type === "patch_detail_observed");
+      assert.equal(observed?.data.eligible, mode === "off" ? undefined : true, input);
+      assert.equal(payload.safetyMetrics.actualToolCalls, 1);
+      if (mode === "enforce") {
+        assert.equal(payload.answerOrigin, "system_patch_detail");
+        assert.equal(payload.modelConclusion, null);
+        assert.ok(payload.answer.includes(expected), payload.answer);
+        assert.equal(payload.evidenceIds[0], payload.evidence[0].evidenceId);
+      } else assert.equal(payload.answer, answer);
+    }
+  }
+});
+
+test("patch detail excludes ambiguous, historical, mismatched and compound requests", () => {
+  const value = createTftToolHandlers().handlers.patch_facts({ patch: "19.2" });
+  const entry = { value, toolName: "patch_facts", evidenceId: "id" };
+  const match = (input, row = entry) => buildPatchDetailAnswer({
+    request: { input }, action: { reasonCode: "sufficient_evidence", evidenceIds: ["id"] },
+    ledger: { get: () => row }, locale: "zh-CN"
+  });
+  const input = "19.2纳什之牙攻速改为多少？";
+  assert.ok(match(input));
+  for (const question of ["19.2c纳什之牙攻速改为多少？", "19.1纳什之牙攻速改为多少？",
+    "19.2纳什之牙攻速改为多少？适合谁？", "19.2纳什之牙护甲改为多少？", "纳什之牙攻速改为多少？"]) {
+    assert.equal(match(question), null);
+  }
+  assert.equal(match(input, { ...entry, temporalStatus: "historical" }), null);
+  assert.equal(match(input, { ...entry, value: { ...value, revisions: [...value.revisions, ...value.revisions] } }), null);
+});
 
 test("Set 19 announcement, default patch tool and semantic sections agree on effective changes", () => {
   const seasonContext = createSeasonContextService().resolveForQuery("set19-live");

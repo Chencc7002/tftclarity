@@ -21,6 +21,7 @@ export class ChatAgent {
     this.compositionCardScope = options.compositionCardScope === true;
     this.compositionCardsOwnPositioning = options.compositionCardsOwnPositioning === true;
     this.officialItemEvidenceV1 = options.officialItemEvidenceV1 === true;
+    this.patchDetailMode = ["off", "enforce"].includes(options.patchDetailMode) ? options.patchDetailMode : "shadow";
     this.patchSummaryRecoveryMode = ["off", "shadow", "enforce"].includes(options.patchSummaryRecoveryMode)
       ? options.patchSummaryRecoveryMode : "shadow";
     this.patchNumericSeriesGroundingMode = ["off", "observe", "enforce"].includes(
@@ -73,6 +74,7 @@ export class ChatAgent {
         officialItemEvidenceV1: this.officialItemEvidenceV1,
         patchNumericSeriesGroundingMode: this.patchNumericSeriesGroundingMode,
         patchSummaryRecoveryMode: this.patchSummaryRecoveryMode,
+        patchDetailMode: this.patchDetailMode,
         unitPlayFixedCardCompletionAffordance: this.unitPlayFixedCardCompletionAffordance,
         unitPlayFixedCardCount: this.unitPlayFixedCardCount,
         unitPlayInputLanguageGuard: this.unitPlayInputLanguageGuard,

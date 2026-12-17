@@ -27,6 +27,41 @@ export function buildPatchAnnouncementRecovery({ request, action, validation, le
   return renderPatchSummary(entries, request, locale);
 }
 
+// Only replace a direct lookup when the subject and stat identify a single cited row.
+export function buildPatchDetailAnswer({ request, action, ledger, locale } = {}) {
+  if (action?.reasonCode !== "sufficient_evidence" || action.evidenceIds?.length !== 1
+    || action.narrative || isEnglish(locale)) return null;
+  const entry = ledger.get(action.evidenceIds[0]);
+  const facts = entry?.value;
+  if (entry?.toolName !== "patch_facts" || entry.temporalStatus === "historical"
+    || facts?.schemaVersion !== "official-patch-facts.v1" || facts.status !== "found"
+    || facts.locale !== "zh-CN" || !/^19\.\d+$/u.test(facts.patch)) return null;
+  const input = requestText(request).replace(/\s+/gu, "");
+  const patches = requestedPatchOrder(request);
+  if (patches.length !== 1 || patches[0] !== facts.patch || /\d+\.\d+[a-z]/iu.test(input)) return null;
+  const query = input.replace(facts.patch, "")
+    .replace(/^(?:请问|请查|请只查|官方|版本|更新|热补丁|补丁|公告|中|里|的)*/u, "")
+    .replace(/[。？?！!]/gu, "").replace(/请只查官方公告$/u, "")
+    .replace(/(?:从|由)?(?:多少|几格)?(?:改为|改到|改成|变成|调整为|增加到|降低到)(?:多少|几格)$/u, "")
+    .replace(/(?:怎么|如何)(?:调整|改动|改)(?:的|了)?$/u, "")
+    .replace(/攻击速度/gu, "攻速").replace(/闪烁距离/gu, "闪烁最大格数");
+  const matches = [];
+  for (const revision of facts.revisions ?? []) {
+    if (!revision.sourceUrl || !revision.publishedAt) continue;
+    for (const change of revision.changes ?? []) {
+      const [subject, stat] = String(change.label).split(" · ");
+      if (!subject || !stat || !change.before || !change.after) continue;
+      if (query === subject + stat || query === subject + "的" + stat) matches.push({ revision, change });
+    }
+  }
+  if (matches.length !== 1) return null;
+  const { revision, change } = matches[0];
+  return {
+    changeId: change.id,
+    answer: `${facts.patch}（${revision.publishedAt}）${change.label}，${change.before} → ${change.after}。`
+  };
+}
+
 function requestText(request = {}) {
   const current = [request.input, request.question]
     .map((value) => String(value ?? "").trim())

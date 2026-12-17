@@ -14,7 +14,7 @@ import { ReactWorkingState } from "./working-state.js";
 import { currentDeadlineEvidence } from "./deadline-evidence.js";
 import { buildPartialEvidenceAnswer, partialEvidenceSummary } from "./partial-evidence-answer.js";
 import { akaliForm, selectedEntityConfirmation } from "./entity-confirmation.js";
-import { buildPatchAnnouncementRecovery, buildPatchSummaryAnswer } from "./patch-summary-answer.js";
+import { buildPatchAnnouncementRecovery, buildPatchDetailAnswer, buildPatchSummaryAnswer } from "./patch-summary-answer.js";
 
 export const REACT_STREAM_EVENT_SCHEMA_VERSION = "react-stream-event.v1";
 
@@ -2410,7 +2410,7 @@ export class ReactLoop {
           }
           continue;
         }
-        const finishValidation = validateFinishAction(action, ledger, { compositionCardScope: context.compositionCardScope,
+        const finishOptions = { compositionCardScope: context.compositionCardScope,
           compositionCardsOwnPositioning: context.compositionCardsOwnPositioning,
           trendCoverageMode: context.trendCoverageMode,
           officialItemEvidenceV1: context.officialItemEvidenceV1,
@@ -2419,7 +2419,25 @@ export class ReactLoop {
           unitPlayInputLanguageGuard: context.unitPlayInputLanguageGuard,
           currentTurnInput: request.input ?? request.question,
           responseLocale: state.locale,
-          now: this.now(), seasonContextId: state.seasonContextId });
+          now: this.now(), seasonContextId: state.seasonContextId };
+        const detailMode = context.patchDetailMode ?? "shadow";
+        const detail = detailMode === "off" ? null : buildPatchDetailAnswer({
+          request, action, ledger, locale: state.locale
+        });
+        let appliedDetail = false;
+        if (detail) {
+          const candidate = { ...action, answer: detail.answer };
+          const checked = validateFinishAction(candidate, ledger, {
+            ...finishOptions, patchNumericSeriesGroundingMode: "enforce"
+          });
+          appliedDetail = detailMode === "enforce" && checked.valid;
+          emit("patch_detail_observed", {
+            mode: detailMode, eligible: checked.valid, applied: appliedDetail,
+            changeId: detail.changeId, evidenceIds: action.evidenceIds, candidateErrors: checked.errors
+          });
+          if (appliedDetail) action = candidate;
+        }
+        const finishValidation = validateFinishAction(action, ledger, finishOptions);
         if (finishValidation.coverageWarnings.length) {
           emit("answer_coverage_observed", { scope: "available_trend_sections",
             coverageWarnings: finishValidation.coverageWarnings, factualValidationPassed: finishValidation.valid });
@@ -2705,7 +2723,7 @@ export class ReactLoop {
           narrativeAccepted: narrativeValidation.valid,
           systemFallback: Boolean(rejectedNarrativeFallback)
         });
-        if (reviewFinish && !rejectedNarrativeFallback) modelConclusion = null;
+        if ((reviewFinish || appliedDetail) && !rejectedNarrativeFallback) modelConclusion = null;
         return terminate(
           action.reasonCode === "insufficient_evidence" ? "insufficient_evidence" : "completed",
           {
@@ -2717,7 +2735,8 @@ export class ReactLoop {
             groundingAudit,
             answerOrigin: rejectedNarrativeFallback
               ? "system_evidence_fallback"
-              : reviewFinish ? "system_session_equipment_review" : "model"
+              : appliedDetail ? "system_patch_detail"
+                : reviewFinish ? "system_session_equipment_review" : "model"
           }
         );
       }

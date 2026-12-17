@@ -52,6 +52,11 @@ Set 19 正式服公告为 19.2，国服公告发布于北京时间 2026-12-15 21
 
 ## 数据与发布
 
+Set 19 中文单项数值查询由 `TFT_AGENT_PATCH_DETAIL_MODE` 控制。默认 `shadow` 记录
+`patch_detail_observed`，`off` 停用，`enforce` 在结束校验通过后按原始记录展示前后值。
+仅在明确指定版本、实体和属性，且本轮引用的唯一 `patch_facts` 证据中恰好命中一项时适用。
+跨版本比较、复合问题、历史会话证据和未收录的补丁后缀沿用原回答路径。
+
 公告摘要的数值或引用校验失败时，`TFT_AGENT_PATCH_SUMMARY_RECOVERY_MODE` 控制恢复路径。
 默认 `shadow` 只观测，`enforce` 用本轮已验证的官方公告证据构建摘要，`off` 保留原路径。
 候选摘要再次通过结束与数值序列校验；显式版本必须全部有对应证据，历史 Evidence、

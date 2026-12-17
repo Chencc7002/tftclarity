@@ -1268,6 +1268,7 @@ export function getSmallWindowRuntimeStatus(runtime = {}) {
       conversationBridgeEnabled: Boolean(runtime.conversationBridgeStore),
       patchNumericSeriesGroundingMode: runtime.patchNumericSeriesGroundingMode ?? "off",
       patchSummaryRecoveryMode: runtime.patchSummaryRecoveryMode ?? "shadow",
+      patchDetailMode: runtime.patchDetailMode ?? "shadow",
       jevIntent: jevSnapshot ? {
         mode: jevSnapshot.mode,
         attempted: jevSnapshot.attempted,
@@ -3586,6 +3587,7 @@ export function createSmallWindowRuntime(options = {}) {
   const metricReviewMode = options.sessionMetricReviewMode ?? runtimeEnv.TFT_AGENT_SESSION_METRIC_REVIEW_MODE;
   const akaliMode = options.akaliVariantMode ?? runtimeEnv.TFT_AGENT_AKALI_VARIANT_MODE;
   const patchRecoveryMode = options.patchSummaryRecoveryMode ?? runtimeEnv.TFT_AGENT_PATCH_SUMMARY_RECOVERY_MODE;
+  const patchDetailMode = options.patchDetailMode ?? runtimeEnv.TFT_AGENT_PATCH_DETAIL_MODE;
   const patchSummaryRecoveryMode = ["off", "shadow", "enforce"].includes(patchRecoveryMode)
     ? patchRecoveryMode : "shadow";
   const patchNumericSeriesGroundingMode = ["off", "observe", "enforce"].includes(String(
@@ -3966,6 +3968,7 @@ export function createSmallWindowRuntime(options = {}) {
     metaTftTablesFetch: options.metaTftTablesFetch ?? null,
     patchNumericSeriesGroundingMode,
     patchSummaryRecoveryMode,
+    patchDetailMode: ["off", "enforce"].includes(patchDetailMode) ? patchDetailMode : "shadow",
     sessionMetricReviewMode: ["off", "enforce"].includes(metricReviewMode) ? metricReviewMode : "shadow",
     akaliVariantMode: ["off", "enforce"].includes(akaliMode) ? akaliMode : "shadow",
     reactUnitPlayFixedCardCompletionAffordance: options.reactUnitPlayFixedCardCompletionAffordance === true,
@@ -9889,6 +9892,7 @@ async function handleReactChatRequestInternal(body, runtime, context = {}) {
     officialItemEvidenceV1: candidateControl ? true : runtime.reactOfficialItemEvidenceV1 === true,
     patchNumericSeriesGroundingMode: runtime.patchNumericSeriesGroundingMode,
     patchSummaryRecoveryMode: runtime.patchSummaryRecoveryMode,
+    patchDetailMode: runtime.patchDetailMode,
     unitPlayFixedCardCompletionAffordance: candidateControl
       ? true : runtime.reactUnitPlayFixedCardCompletionAffordance === true,
     unitPlayFixedCardCount: candidateControl ? 2 : runtime.reactUnitPlayFixedCardCount,
