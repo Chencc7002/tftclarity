@@ -21,7 +21,7 @@ const CONTEXTS = [
       providerVersion: "metatft-live.v1",
       queue: "1100",
       patchPolicy: "latest",
-      currentPatch: "19.1",
+      currentPatch: "19.2",
       explorerPatch: "current",
       unitBuildPatch: "current",
       compsPatch: "current",
@@ -34,8 +34,8 @@ const CONTEXTS = [
     theme: {
       documentTitle: "TFTClarity｜云顶之弈 AI数据检索",
       subtitle: {
-        "zh-CN": "S19 正式服 · 19.1",
-        "en-US": "Set 19 Live · 19.1"
+        "zh-CN": "S19 正式服 · 19.2",
+        "en-US": "Set 19 Live · 19.2"
       },
       colors: {
         primary: "#7650ae",
@@ -44,7 +44,7 @@ const CONTEXTS = [
       wallpaper: {
         seasonId: "set-19"
       },
-      patchNoteVersion: null,
+      patchNoteVersion: "19.2",
       quickQuestions: {
         "zh-CN": ["当前热门阵容", "当前版本阵容趋势", "真实伤害收菜奖励表"],
         "en-US": ["Show popular comps", "Show comp trends", "True Damage cashout table"]

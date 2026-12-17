@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getCurrentPatchNote, getPatchNoteTimeline } from "../src/app/small-window-ui/patch-notes.js";
+import { getPatchNote, getPatchNoteTimeline } from "../src/app/small-window-ui/patch-notes.js";
 import { getOfficialPatchFacts } from "../src/data/official-patch-facts.js";
 import { buildOfficialPatchSemanticDocuments } from "../src/knowledge/official-patch-knowledge.js";
 
 test("18.7 preserves the full historical announcement chain", () => {
-  const patch = getCurrentPatchNote();
+  const patch = getPatchNote("18.7");
   const old = getPatchNoteTimeline("18.6");
-  const current = getPatchNoteTimeline();
+  const current = getPatchNoteTimeline("18.7");
   assert.equal(patch.version, "18.7");
   assert.deepEqual(current.history.slice(0, -1), old.history);
   assert.equal(current.history.at(-1).parentId, old.history.at(-1).id);

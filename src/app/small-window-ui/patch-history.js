@@ -5,8 +5,11 @@ import { PATCH_18_4_REVISIONS } from "./patch-18-4.js";
 import { PATCH_18_5_REVISIONS } from "./patch-18-5.js";
 import { PATCH_18_6_REVISIONS } from "./patch-18-6.js";
 import { PATCH_18_7_REVISIONS } from "./patch-18-7.js";
+import { PATCH_19_1_REVISIONS, PATCH_19_2_REVISIONS } from "./patch-19.js";
 
 const NUMERIC_REVISIONS = Object.freeze({
+  "19.2": PATCH_19_2_REVISIONS,
+  "19.1": PATCH_19_1_REVISIONS,
   "18.7": PATCH_18_7_REVISIONS,
   "18.6": PATCH_18_6_REVISIONS,
   "18.5": PATCH_18_5_REVISIONS,
@@ -58,7 +61,7 @@ export function buildPatchHistory(patch, localizedPatch, locale = "zh-CN") {
     publishedAt: revision.publishedAt,
     title: localized(revision.title, locale),
     summary: localized(revision.summary, locale),
-    sourceName: localizedPatch.sourceName,
+    sourceName: localized(revision.sourceName, locale) || localizedPatch.sourceName,
     sourceUrl: revision.sourceUrl ?? localizedPatch.sourceUrl,
     groups: (revision.groups ?? [{ title: revision.groupTitle, changes: revision.changes }]).map((group) => ({
       title: localized(group.title, locale),

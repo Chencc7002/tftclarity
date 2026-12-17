@@ -5,10 +5,30 @@ import { PATCH_18_4_REVISIONS } from "../app/small-window-ui/patch-18-4.js";
 import { PATCH_18_5_REVISIONS } from "../app/small-window-ui/patch-18-5.js";
 import { PATCH_18_6_REVISIONS } from "../app/small-window-ui/patch-18-6.js";
 import { PATCH_18_7_REVISIONS } from "../app/small-window-ui/patch-18-7.js";
+import { SET_19_NOTES } from "../app/small-window-ui/patch-19.js";
+import { buildPatchHistory } from "../app/small-window-ui/patch-history.js";
 
 export const OFFICIAL_PATCH_EVIDENCE_VERSION = "riot-patch-evidence.v1";
 
+function announcementEvidence(patch) {
+  const localized = patch.locales["zh-CN"];
+  const revisions = buildPatchHistory(patch, localized);
+  return Object.freeze({
+    version: patch.version, publishedAt: patch.publishedAt, updatedAt: revisions.at(-1).publishedAt,
+    title: `云顶之弈 ${localized.title}`, summary: localized.summary,
+    sourceName: localized.sourceName, sourceUrl: localized.sourceUrl,
+    changes: Object.freeze(revisions.flatMap(revision => revision.groups.flatMap(group =>
+      group.changes.map(({ body, ...change }) => ({
+        ...change, revisionId: revision.id, publishedAt: revision.publishedAt,
+        sourceName: revision.sourceName, sourceUrl: revision.sourceUrl,
+        summary: `${body}：${change.before} → ${change.after}。`
+      }))
+    )))
+  });
+}
+
 const PATCHES = Object.freeze({
+  ...Object.fromEntries(Object.entries(SET_19_NOTES).map(([key, patch]) => [key, announcementEvidence(patch)])),
   "18.7": Object.freeze({
     version: "18.7", title: "云顶之弈 18.7 国服版本更新公告",
     summary: PATCH_18_7_REVISIONS.map((r) => r.summary["zh-CN"]).join(" "),
@@ -488,7 +508,7 @@ export function associateOfficialPatchChanges(comp = {}, version) {
     ...change,
     patch: patch.version,
     publishedAt: change.publishedAt ?? patch.publishedAt,
-    sourceName: patch.sourceName,
+    sourceName: change.sourceName ?? patch.sourceName,
     sourceUrl: change.sourceUrl ?? patch.sourceUrl,
     evidenceVersion: OFFICIAL_PATCH_EVIDENCE_VERSION
   }));

@@ -1,4 +1,5 @@
 import { buildPatchHistory } from "../app/small-window-ui/patch-history.js";
+import { SET_19_NOTES } from "../app/small-window-ui/patch-19.js";
 import { getOfficialPatchEvidence } from "./official-patch-evidence.js";
 
 export const OFFICIAL_PATCH_FACTS_SCHEMA_VERSION = "official-patch-facts.v1";
@@ -20,7 +21,8 @@ function summaryFor(revisions) {
 export function getOfficialPatchFacts(options = {}) {
   const rawPatch = String(options.patch ?? "").trim();
   const basePatch = rawPatch.replace(/[a-z]$/iu, "");
-  const patch = getOfficialPatchEvidence(rawPatch) ?? getOfficialPatchEvidence(basePatch);
+  const patch = getOfficialPatchEvidence(rawPatch)
+    ?? (Object.hasOwn(SET_19_NOTES, basePatch) ? null : getOfficialPatchEvidence(basePatch));
   const locale = normalizeLocale(options.locale);
   if (!patch) {
     return {
@@ -39,7 +41,7 @@ export function getOfficialPatchFacts(options = {}) {
     };
   }
 
-  const localizedPatch = {
+  const localizedPatch = SET_19_NOTES[patch.version]?.locales[locale] ?? {
     sourceName: locale === "en-US" ? "Official Riot Games patch notes" : patch.sourceName,
     sourceUrl: patch.sourceUrl
   };
@@ -74,7 +76,7 @@ export function getOfficialPatchFacts(options = {}) {
     patch: patch.version,
     locale,
     numericOnly: true,
-    title: patch.title ?? `Teamfight Tactics patch ${patch.version}`,
+    title: localizedPatch.title ?? patch.title ?? `Teamfight Tactics patch ${patch.version}`,
     publishedAt: patch.publishedAt,
     updatedAt,
     source: {

@@ -73,35 +73,18 @@ test("mini program patch notes use the numeric-only traceable chain", () => {
   const patch = require("../miniprogram/data/patch-notes.js");
   const { buildResultView } = require("../miniprogram/utils/result-view.js");
   const view = buildResultView({ type: "patch_notes", ...patch });
-  assert.equal(patch.version, "18.7");
-  assert.equal(patch.updatedAt, "2026-11-19");
-  assert.equal(patch.history.length, 13);
-  assert.equal(patch.history.every((revision, index) => index === 0 || revision.parentId === patch.history[index - 1].id), true);
-  assert.equal(patch.history[0].changes.length, 15);
-  assert.equal(view.cards[0].id, "18.7-release-2026-11-19");
-  assert.match(view.cards[0].subtitle, /18\.6-release-2026-11-05/u);
-  view.cards.shift();
-  assert.equal(view.cards[0].id, "18.6-release-2026-11-05");
-  assert.match(view.cards[0].subtitle, /18\.5-hotfix-2026-10-27/u);
-  view.cards.shift();
-  assert.equal(view.cards[0].id, "18.5-hotfix-2026-10-27");
-  assert.match(view.cards[0].subtitle, /18\.5-hotfix-2026-10-22/u);
-  assert.equal(view.cards[1].id, "18.5-hotfix-2026-10-22");
-  assert.match(view.cards[1].subtitle, /18\.5-release-2026-10-21/u);
-  assert.equal(view.cards[2].id, "18.5-release-2026-10-21");
-  assert.match(view.cards[2].subtitle, /18\.4-hotfix-2026-10-07/u);
-  assert.equal(view.cards[3].id, "18.4-hotfix-2026-10-07");
-  assert.match(view.cards[3].subtitle, /18\.4-release-2026-10-07/u);
-  assert.equal(view.cards[4].id, "18.4-release-2026-10-07");
-  assert.match(view.cards[4].subtitle, /18\.3-hotfix-2026-09-28/u);
-  assert.equal(view.cards[7].id, "18.3-release-2026-09-23");
-  assert.match(view.cards[7].subtitle, /18\.2-hotfix-2026-09-14/u);
-  assert.equal(view.cards[8].id, "18.2-hotfix-2026-09-14");
-  assert.match(view.cards[8].subtitle, /18\.2-release-2026-09-09/u);
-  assert.equal(view.cards[9].id, "18.2-release-2026-09-09");
-  assert.match(view.cards[9].subtitle, /18\.1-balance-2026-08-31/u);
-  assert.equal(view.cards[10].id, "18.1-balance-2026-08-31");
-  assert.match(view.cards[10].description, /增强｜阿木木/u);
-  assert.match(view.cards[9].description, /增强｜阿狸/u);
-  assert.match(view.cards[9].description, /削弱｜阿狸/u);
+  assert.equal(patch.version, "19.2");
+  assert.equal(patch.updatedAt, "2026-12-16");
+  assert.deepEqual(patch.history.map(r => r.changes.length), [31, 8, 36, 92]);
+  assert.deepEqual(view.cards.map(card => card.id), [
+    "19.2-release-2026-12-16", "19.1-hotfix-2026-12-10",
+    "19.1-hotfix-2026-12-04", "19.1-release-2026-12-03"
+  ]);
+  for (const [index, card] of view.cards.slice(0, -1).entries()) {
+    assert.ok(card.subtitle.includes(view.cards[index + 1].id));
+  }
+  assert.match(view.cards[0].description, /增强｜真实伤害/u);
+  assert.match(view.cards[0].description, /削弱｜锤石/u);
+  assert.match(view.cards[2].description, /增强｜永恩/u);
+  assert.match(view.cards[3].description, /增强｜蓝霸符/u);
 });

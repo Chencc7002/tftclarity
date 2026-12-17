@@ -58,19 +58,19 @@ test("announcement renderer exposes trace anchors and buff/nerf visuals", () => 
   assert.match(styles, /\.patch-history-groups li:target/u);
 });
 
-test("18.7 patch notes remain preserved on Set 18 metadata and match the mini program", () => {
-  const season = createSeasonContextService().listPublic().find((record) => record.id === "set18-live");
+test("current patch notes match Set 19 metadata and the mini program", () => {
+  const season = createSeasonContextService().listPublic().find((record) => record.id === "set19-live");
   const patch = getPatchNote(season.theme.patchNoteVersion, "zh-CN");
   const mini = createRequire(import.meta.url)("../miniprogram/data/patch-notes.js");
-  assert.equal(patch.version, "18.7");
+  assert.equal(patch.version, "19.2");
   assert.deepEqual(patch, getCurrentPatchNote());
-  assert.equal(patch.publishedAt, "2026-11-18T10:50:40.000Z");
-  assert.equal(patch.updatedAt, "2026-11-19");
-  assert.match(season.theme.subtitle["en-US"], /18\.7/u);
+  assert.equal(patch.publishedAt, "2026-12-15T13:09:09.000Z");
+  assert.equal(patch.updatedAt, "2026-12-16");
+  assert.match(season.theme.subtitle["en-US"], /19\.2/u);
   const changes = patch.history.flatMap((revision) => revision.groups.flatMap((group) => group.changes));
-  assert.equal(changes.length, 38);
+  assert.equal(changes.length, 92);
   assert.equal(new Set(changes.map((change) => change.id)).size, changes.length);
-  assert.deepEqual(mini.history.filter((revision) => revision.id.startsWith("18.7-")).flatMap((revision) => revision.changes).map(({ id, direction, before, after, label }) => ({ id, direction, before, after, body: label })), changes.map(({ id, direction, before, after, body }) => ({ id, direction, before, after, body })));
+  assert.deepEqual(mini.history.filter((revision) => revision.id.startsWith("19.2-")).flatMap((revision) => revision.changes).map(({ id, direction, before, after, label }) => ({ id, direction, before, after, body: label })), changes.map(({ id, direction, before, after, body }) => ({ id, direction, before, after, body })));
   assert.equal(mini.sourceUrl, patch.sourceUrl);
   const en = getCurrentPatchNote("en-US");
   assert.deepEqual(en.history.flatMap((r) => r.groups.flatMap((g) => g.changes)).map(({ body, ...change }) => change), changes.map(({ body, ...change }) => change));

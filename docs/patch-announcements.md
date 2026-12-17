@@ -2,9 +2,17 @@
 
 ## 当前内容
 
-当前维护版本为 18.7，国服公告发布时间为 2026-11-18 18:50:40（北京时间），
-维护日期为 2026-11-19。默认公告展示当前赛季各版本的数值修订链；独立版本查询只返回指定版本。
-18.1 至 18.6 的版本、修订 ID 和前后数值继续保留。
+Set 19 正式服公告为 19.2，国服公告发布于北京时间 2026-12-15 21:09:09，维护日期为 12 月 16 日。
+网页和小程序默认展示本赛季的修订链，独立版本查询只返回指定版本。18.1 至 18.7 仍可按版本读取。
+
+19.2 收录 92 项数值调整。心之钢（7）、冲进舞池和三星奈德丽扑击的文本已改，国服公告标明效果未生效。
+凯尔技能时长有已知异常。这四项只在摘要说明。三星扎克治疗按国服的 2000 → 1500 记录。
+
+19.1 收录 12 月 3 日首发和 12 月 4 日、10 日的两次平衡热更，分别为 31、8、36 项。
+热更链接指向 Riot 12 月 2 日和 8 日的同批调整，修订日期按国服维护日展示。
+12 月 8 日的国服问题修复不含平衡数值。没有明确对应关系的 S19 字母后缀不作为独立公告返回。
+
+## Set 18 数据说明
 
 18.7 数值清单包含 38 项调整：13 项羁绊、15 项弈子、10 项强化符文。
 地狱火灼烧在国服原文中重复出现，清单只计一次。可酷伯技能法术加成末档采用国服的 300，
@@ -27,6 +35,12 @@
 
 ## 来源
 
+- [腾讯国服 19.2 公告](https://lol.qq.com/gicp/news/662/37104917.html)
+- [腾讯国服 19.1 公告](https://lol.qq.com/gicp/news/662/37103937.html)
+- [Riot 19.1 版本内更新](https://teamfighttactics.leagueoflegends.com/en-us/news/game-updates/teamfight-tactics-patch-19-1/)
+- [国服 12 月 4 日热更转载](https://www.d1sq.com/announcements/ann-lol-pc-8d46976a4937)
+- [国服 12 月 10 日热更转载](https://www.d1sq.com/announcements/ann-lol-pc-d6b585334b4f)
+
 - [腾讯国服 18.7 公告](https://lol.qq.com/gicp/news/662/37102796.html)
 - [Riot 英文 18.7 公告](https://teamfighttactics.leagueoflegends.com/en-us/news/game-updates/teamfight-tactics-patch-18-7/)
 - [腾讯国服 18.6 公告](https://lol.qq.com/gicp/news/662/37101298.html)
@@ -46,7 +60,7 @@
 待生效限定。脱离摘要的数值数组及前后配对仍须对应同一条已收录调整。
 自由聊天失败结果也写入查询事件，保留 runId、输入、工具观察和回答校验错误。
 
-`src/app/small-window-ui/patch-18-*.js` 保存来源明确的双语数值修订。
+`src/app/small-window-ui/patch-19.js` 和 `patch-18-*.js` 保存来源明确的双语数值修订。
 `patch-history.js` 构建修订链，`patch-notes.js` 提供公告与默认版本；
 `src/data/official-patch-evidence.js` 和 `official-patch-facts.js` 向注册工具提供官方证据。
 棋子身份使用当前目录 API ID，不能用别的地区译名推断身份。

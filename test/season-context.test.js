@@ -168,7 +168,8 @@ test("Set 19 live can be selected and queried while disabled S18 and hidden PBE 
   assert.equal(queryable.source.queue, "1100");
   assert.equal(queryable.source.tftSet, "TFTSet19");
   assert.equal(queryable.source.lookupChannel, "latest");
-  assert.equal(queryable.currentPatch, "19.1");
+  assert.equal(queryable.currentPatch, "19.2");
+  assert.equal(queryable.theme.patchNoteVersion, queryable.currentPatch);
   assert.equal(queryable.availability.available, true);
   assert.throws(
     () => service.resolveForSelection("set18-live"),

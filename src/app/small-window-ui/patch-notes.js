@@ -1,8 +1,10 @@
 import { buildPatchHistory } from "./patch-history.js";
+import { SET_19_NOTES } from "./patch-19.js";
 
-export const CURRENT_PATCH_VERSION = "18.7";
+export const CURRENT_PATCH_VERSION = "19.2";
 
 const PATCH_NOTES = {
+  ...SET_19_NOTES,
   "18.7": {
     version: "18.7", publishedAt: "2026-11-18T10:50:40.000Z",
     locales: {

@@ -39,6 +39,9 @@ import {
 import { createStructuredToolDefinitions } from "../src/agent/tools/definitions.js";
 import { evaluateModel } from "../scripts/benchmark-model-cost-quality.mjs";
 import { createTftToolHandlers } from "../src/domain/tft/tool-handler-factory.js";
+import { getPatchNoteTimeline } from "../src/app/small-window-ui/patch-notes.js";
+import { buildOfficialPatchSemanticDocuments } from "../src/knowledge/official-patch-knowledge.js";
+import { associateOfficialPatchChanges } from "../src/data/official-patch-evidence.js";
 import { buildJevDimensionContext } from "../src/understanding/jev-intent-dimensions.js";
 import {
   createSmallWindowRuntime,
@@ -46,6 +49,34 @@ import {
   handleReactChatRequest,
   handleRecommendRequest
 } from "../src/app/small-window-server.js";
+
+test("Set 19 announcement, default patch tool and semantic sections agree on effective changes", () => {
+  const seasonContext = createSeasonContextService().resolveForQuery("set19-live");
+  const { patch_facts: facts } = createTftToolHandlers({ seasonContext }).handlers;
+  const timeline = getPatchNoteTimeline(seasonContext.theme.patchNoteVersion);
+  assert.equal(facts({}).patch, timeline.version);
+  assert.deepEqual(timeline.history.map(row => row.publishedAt),
+    ["2026-12-03", "2026-12-04", "2026-12-10", "2026-12-16"]);
+  for (const [patch, count] of [["19.1", 75], ["19.2", 92]]) {
+    const records = facts({ patch }).revisions.flatMap(row => row.changes);
+    const sections = buildOfficialPatchSemanticDocuments({ seasonContextId: seasonContext.id, versions: [patch] })
+      .filter(doc => doc.id.includes(":section:"));
+    assert.equal(records.length, count);
+    assert.ok(sections.every(doc => doc.content.length <= 800 && doc.patch === patch));
+    const ids = sections.flatMap(doc => doc.metadata.rawData.changes.map(row => row.id));
+    assert.equal(new Set(ids).size, count);
+    assert.deepEqual(ids.sort(), records.map(row => row.id).sort());
+  }
+  const release = facts({}).revisions[0];
+  assert.match(release.summary, /未生效/);
+  assert.ok(!release.changes.some(row => /心之钢|冲进舞池|扑击|凯尔/.test(row.label)));
+  const thresh = associateOfficialPatchChanges({ units: ["DA_Thresh19"] }, timeline.version);
+  assert.deepEqual(thresh.map(c => [c.direction, c.before, c.after]), [
+    ["buff", "320/440 AP", "340/475 AP"], ["nerf", "2000 AP", "1500 AP"]
+  ]);
+  assert.equal(associateOfficialPatchChanges({ units: ["DA_Akali_TrueDamage19"] }, timeline.version).length, 0);
+  assert.equal(associateOfficialPatchChanges({ units: ["DA_AkaliKDA19"] }, timeline.version).length, 1);
+});
 
 test("Set 19 live quickQuestions keeps comp-trends slot aligned and leaves reward table unbound", () => {
   const service = createSeasonContextService();
