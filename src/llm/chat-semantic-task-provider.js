@@ -307,6 +307,7 @@ export function createChatSemanticTaskProvider(options = {}) {
             const durationMs = Math.max(0, performance.now() - startedAt);
             options.onRequestLog?.({
               status: "ok",
+              model: options.model,
               durationMs,
               firstTokenMs: null,
               firstTokenMeasurement: "unavailable_non_streaming",
@@ -332,6 +333,7 @@ export function createChatSemanticTaskProvider(options = {}) {
           const durationMs = Math.max(0, performance.now() - startedAt);
           options.onRequestLog?.({
             status: "ok",
+            model: options.model,
             durationMs,
             firstTokenMs: null,
             firstTokenMeasurement: "unavailable_non_streaming",
@@ -353,6 +355,7 @@ export function createChatSemanticTaskProvider(options = {}) {
         : error;
       options.onRequestLog?.({
         status: "error",
+        model: options.model,
         durationMs: Math.max(0, performance.now() - startedAt),
         firstTokenMs: null,
         firstTokenMeasurement: "unavailable_non_streaming",

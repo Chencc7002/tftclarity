@@ -916,14 +916,14 @@ export function createReactDecisionProvider(options = {}) {
     const synthesisTimeoutMs = options.synthesisTimeoutMs != null
       ? Math.max(baseTimeoutMs, Number(options.synthesisTimeoutMs))
       : baseTimeoutMs;
-    const timeoutMs = hasCurrentTurnToolEvidence(request) ? synthesisTimeoutMs : baseTimeoutMs;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const attemptTimeoutMs = hasCurrentTurnToolEvidence(request) ? synthesisTimeoutMs : baseTimeoutMs;
+    const totalTimeoutMs = options.totalTimeoutMs != null
+      ? Math.max(attemptTimeoutMs, Number(options.totalTimeoutMs))
+      : Math.max(attemptTimeoutMs, Math.min(Math.round(attemptTimeoutMs * 1.75), 22_000));
+    const deadlineAt = startedAt + totalTimeoutMs;
     const externalSignal = context.signal;
     let terminalUsage = null;
-    const abort = () => controller.abort(externalSignal?.reason);
-    if (externalSignal?.aborted) abort();
-    else externalSignal?.addEventListener("abort", abort, { once: true });
+    let lastAttemptTimeoutMs = attemptTimeoutMs;
     try {
       const candidateProfile = validateUnitPlayCandidateDecisionRequest(request);
       const registryLike = {
@@ -936,117 +936,130 @@ export function createReactDecisionProvider(options = {}) {
       const configuredMaxTokens = Math.max(200, Math.min(2400, Number(options.maxTokens ?? 1800)));
       for (let attempt = 1; attempt <= MAX_DECISION_ATTEMPTS; attempt += 1) {
         terminalUsage = null;
-        const tacticalPresentationScope = candidateProfile?.tacticalPresentationScope === true
-          || options.tacticalPresentationScope === true;
-        const guidanceOverride = candidateProfile?.guidance ?? null;
-        const rawMessages = options.messageLayout === "legacy_full_state"
-          ? legacyReactDecisionMessages(request, repairNote, options.cacheNamespace, guidanceRenderer,
-            tacticalPresentationScope, guidanceOverride, decisionPromptVersion)
-          : reactDecisionMessages(request, repairNote, options.cacheNamespace, guidanceRenderer,
-            tacticalPresentationScope, guidanceOverride, decisionPromptVersion);
-        const messages = applyUnitPlayCandidateDecisionProfile(rawMessages, candidateProfile);
-        let response;
+        const remainingTotalMs = Math.max(1, Math.ceil(deadlineAt - performance.now()));
+        const thisAttemptTimeoutMs = Math.min(attemptTimeoutMs, remainingTotalMs);
+        lastAttemptTimeoutMs = thisAttemptTimeoutMs;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), thisAttemptTimeoutMs);
+        const abort = () => controller.abort(externalSignal?.reason);
+        if (externalSignal?.aborted) abort();
+        else externalSignal?.addEventListener("abort", abort, { once: true });
         try {
-          response = await fetchImpl(options.endpoint, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              ...(options.apiKey ? { authorization: `Bearer ${options.apiKey}` } : {})
-            },
-            body: JSON.stringify({
-              model: options.model,
-              messages,
-              temperature: Number(options.temperature ?? 0),
-              max_tokens: repairNote ? Math.min(configuredMaxTokens, 700) : configuredMaxTokens,
-              ...(options.includeResponseFormat === false
-                ? {}
-                : { response_format: { type: "json_object" } }),
-              ...thinkingRequestParams(options.model, options.thinkingMode)
-            }),
-            signal: controller.signal
-          });
-        } catch (fetchError) {
-          if (
-            fetchError?.name === "AbortError"
-            || fetchError?.retryable === false
-            || NON_RETRYABLE_FETCH_ERROR_CODES.has(fetchError?.code)
-            || controller.signal.aborted
-            || attempt >= MAX_DECISION_ATTEMPTS
-          ) {
-            throw fetchError;
-          }
-          lastError = fetchError;
-          options.onRequestLog?.({
-            status: "retry",
-            requestKind: "react_decision",
-            model: options.model,
-            attempt,
-            durationMs: Math.max(0, performance.now() - startedAt),
-            error: String(fetchError?.message ?? fetchError).slice(0, 300)
-          });
-          await waitForBackoff(Number(options.transientRetryBackoffMs ?? TRANSIENT_RETRY_BACKOFF_MS), controller.signal);
-          continue;
-        }
-        if (!response.ok) {
-          const responseText = typeof response.text === "function" ? await response.text() : "";
-          const httpError = new Error(`react decision provider returned HTTP ${response.status}: ${responseText.slice(0, 300)}`);
-          if (RETRYABLE_HTTP_STATUSES.has(Number(response.status)) && attempt < MAX_DECISION_ATTEMPTS && !controller.signal.aborted) {
-            lastError = httpError;
+          const tacticalPresentationScope = candidateProfile?.tacticalPresentationScope === true
+            || options.tacticalPresentationScope === true;
+          const guidanceOverride = candidateProfile?.guidance ?? null;
+          const rawMessages = options.messageLayout === "legacy_full_state"
+            ? legacyReactDecisionMessages(request, repairNote, options.cacheNamespace, guidanceRenderer,
+              tacticalPresentationScope, guidanceOverride, decisionPromptVersion)
+            : reactDecisionMessages(request, repairNote, options.cacheNamespace, guidanceRenderer,
+              tacticalPresentationScope, guidanceOverride, decisionPromptVersion);
+          const messages = applyUnitPlayCandidateDecisionProfile(rawMessages, candidateProfile);
+          let response;
+          try {
+            response = await fetchImpl(options.endpoint, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                ...(options.apiKey ? { authorization: `Bearer ${options.apiKey}` } : {})
+              },
+              body: JSON.stringify({
+                model: options.model,
+                messages,
+                temperature: Number(options.temperature ?? 0),
+                max_tokens: repairNote ? Math.min(configuredMaxTokens, 700) : configuredMaxTokens,
+                ...(options.includeResponseFormat === false
+                  ? {}
+                  : { response_format: { type: "json_object" } }),
+                ...thinkingRequestParams(options.model, options.thinkingMode)
+              }),
+              signal: controller.signal
+            });
+          } catch (fetchError) {
+            if (
+              fetchError?.name === "AbortError"
+              || fetchError?.retryable === false
+              || NON_RETRYABLE_FETCH_ERROR_CODES.has(fetchError?.code)
+              || controller.signal.aborted
+              || attempt >= MAX_DECISION_ATTEMPTS
+            ) {
+              throw fetchError;
+            }
+            lastError = fetchError;
             options.onRequestLog?.({
               status: "retry",
               requestKind: "react_decision",
               model: options.model,
               attempt,
               durationMs: Math.max(0, performance.now() - startedAt),
-              error: httpError.message.slice(0, 300)
+              error: String(fetchError?.message ?? fetchError).slice(0, 300)
             });
             await waitForBackoff(Number(options.transientRetryBackoffMs ?? TRANSIENT_RETRY_BACKOFF_MS), controller.signal);
             continue;
           }
-          throw httpError;
-        }
-        const payload = await response.json();
-        try {
-          const candidate = normalizeMinorActionShape(parseJsonContent(contentFromPayload(payload)));
-          const validation = validateReactAction(candidate, { registry: registryLike });
-          if (!validation.valid) {
-            throw new TypeError(`react decision provider returned invalid action: ${validation.errors.join("; ")}`);
+          if (!response.ok) {
+            const responseText = typeof response.text === "function" ? await response.text() : "";
+            const httpError = new Error(`react decision provider returned HTTP ${response.status}: ${responseText.slice(0, 300)}`);
+            if (RETRYABLE_HTTP_STATUSES.has(Number(response.status)) && attempt < MAX_DECISION_ATTEMPTS && !controller.signal.aborted) {
+              lastError = httpError;
+              options.onRequestLog?.({
+                status: "retry",
+                requestKind: "react_decision",
+                model: options.model,
+                attempt,
+                durationMs: Math.max(0, performance.now() - startedAt),
+                error: httpError.message.slice(0, 300)
+              });
+              await waitForBackoff(Number(options.transientRetryBackoffMs ?? TRANSIENT_RETRY_BACKOFF_MS), controller.signal);
+              continue;
+            }
+            throw httpError;
           }
-          const scopedAction = applyDeterministicVideoScope(validation.value, request.state);
-          const telemetry = {
-            status: "ok",
-            requestKind: "react_decision",
-            model: options.model,
-            durationMs: Math.max(0, performance.now() - startedAt),
-            attempts: attempt,
-            usage: normalizedUsage(payload)
-          };
-          options.onRequestLog?.({ ...telemetry, action: scopedAction });
-          return { action: scopedAction, telemetry };
-        } catch (error) {
-          terminalUsage = normalizedUsage(payload);
-          const finishReason = String(payload?.choices?.[0]?.finish_reason ?? "");
-          lastError = finishReason === "length"
-            ? new SyntaxError("react decision JSON was truncated at the output-token limit")
-            : error;
-          repairNote = String(lastError?.message ?? lastError).slice(0, 300);
-          if (attempt < MAX_DECISION_ATTEMPTS) {
-            options.onRequestLog?.({
-              status: "retry",
+          const payload = await response.json();
+          try {
+            const candidate = normalizeMinorActionShape(parseJsonContent(contentFromPayload(payload)));
+            const validation = validateReactAction(candidate, { registry: registryLike });
+            if (!validation.valid) {
+              throw new TypeError(`react decision provider returned invalid action: ${validation.errors.join("; ")}`);
+            }
+            const scopedAction = applyDeterministicVideoScope(validation.value, request.state);
+            const telemetry = {
+              status: "ok",
               requestKind: "react_decision",
               model: options.model,
-              attempt,
               durationMs: Math.max(0, performance.now() - startedAt),
-              usage: terminalUsage,
-              error: repairNote
-            });
+              attempts: attempt,
+              usage: normalizedUsage(payload)
+            };
+            options.onRequestLog?.({ ...telemetry, action: scopedAction });
+            return { action: scopedAction, telemetry };
+          } catch (error) {
+            terminalUsage = normalizedUsage(payload);
+            const finishReason = String(payload?.choices?.[0]?.finish_reason ?? "");
+            lastError = finishReason === "length"
+              ? new SyntaxError("react decision JSON was truncated at the output-token limit")
+              : error;
+            repairNote = String(lastError?.message ?? lastError).slice(0, 300);
+            if (attempt < MAX_DECISION_ATTEMPTS) {
+              options.onRequestLog?.({
+                status: "retry",
+                requestKind: "react_decision",
+                model: options.model,
+                attempt,
+                durationMs: Math.max(0, performance.now() - startedAt),
+                usage: terminalUsage,
+                error: repairNote
+              });
+            }
           }
+        } finally {
+          clearTimeout(timeout);
+          externalSignal?.removeEventListener("abort", abort);
         }
       }
       throw lastError ?? new TypeError("react decision provider returned no valid action");
     } catch (caught) {
       const error = caught?.name === "AbortError"
-        ? new Error(`react decision provider timed out after ${timeoutMs}ms`)
+        ? new Error(`react decision provider timed out after ${lastAttemptTimeoutMs}ms`)
         : caught;
       options.onRequestLog?.({
         status: "error",
@@ -1057,9 +1070,6 @@ export function createReactDecisionProvider(options = {}) {
         error: String(error?.message ?? error).slice(0, 500)
       });
       throw error;
-    } finally {
-      clearTimeout(timeout);
-      externalSignal?.removeEventListener("abort", abort);
     }
   };
   provider.providerKind = "react_decision_llm";

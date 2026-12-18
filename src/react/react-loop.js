@@ -86,6 +86,8 @@ function equipmentReviewFinish(ledger, request) {
   return { schemaVersion: "react-action.v1", type: "finish", answer, evidenceIds: [entry.evidenceId], reasonCode: "sufficient_evidence" };
 }
 
+const DATA_PROVENANCE_QUESTION_SIGNAL = /(?:从哪(?:里|儿)?来的|哪(?:里|儿)来的|(?:数据|样本|对局|统计|口径|结果).{0,6}(?:来源|怎么来的|怎么统计|怎么算|出处)|来源是什么|where\s+do(?:es)?\s+(?:the\s+)?(?:data|samples?|stats?|numbers?)\s+come\s+from|(?:data|sample)\s+source)/iu;
+
 function currentTurnUserText(request = {}) {
   return [request.input, request.question]
     .map((value) => String(value ?? "").trim())
@@ -1882,6 +1884,7 @@ export class ReactLoop {
     const onEvent = context.onEvent ?? null;
     let insufficientFinishRepairCount = 0;
     let sufficientFinishRepairCount = 0;
+    let directAnswerRepairCount = 0;
     let responseLanguageRepairCount = 0;
     let consecutiveToolFailures = 0;
     let modelConclusion = null;
@@ -2675,6 +2678,34 @@ export class ReactLoop {
                 evidenceIds: fallback.evidenceIds,
                 answerOrigin: "system_evidence_fallback"
               });
+            }
+          }
+          if (
+            action.reasonCode === "direct_answer"
+            && finishValidation.errors.every((error) => String(error) === "direct_answer contains an unsupported statistical claim")
+          ) {
+            const carriedEntries = ledger.snapshot().entries.filter((entry) => (
+              entry.temporalStatus === "historical"
+              && entry.metadata?.sessionCarryover === true
+            ));
+            const isProvenance = DATA_PROVENANCE_QUESTION_SIGNAL.test(currentTurnUserText(request));
+            if (
+              (carriedEntries.length > 0 || isProvenance)
+              && directAnswerRepairCount === 0
+              && state.decisions.length < budget.maxDecisions
+            ) {
+              directAnswerRepairCount += 1;
+              state.recordObservation({
+                type: "decision_rejected",
+                actionType: "finish",
+                reasonCode: action.reasonCode,
+                errors: finishValidation.errors,
+                repairInstruction: carriedEntries.length > 0
+                  ? `上一轮结果快照已作为 historical evidence（${carriedEntries.map((entry) => entry.evidenceId).join(", ")}）载入。请改用 reasonCode="sufficient_evidence" 并引用该 evidenceId 说明数据来源、时间窗与筛选口径；不要使用“当前、现在、目前、最近、最新、这版本、排名、最好、最高”等实时表述。`
+                  : "direct_answer 不能包含统计断言或具体对局数字。若仅说明平台统计口径或概念定义，请移除具体数字、百分比及“样本/场次/前四率/胜率/均名”等统计词；若无法核实具体数字来源且无对应工具证据，请使用 reasonCode=\"insufficient_evidence\" 如实说明限制。"
+              }, { progress: false });
+              state.warn("direct_answer_evidence_repair_requested");
+              continue;
             }
           }
           return terminate(

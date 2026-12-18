@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 import {
@@ -50,6 +51,12 @@ import {
   handleReactChatRequest,
   handleRecommendRequest
 } from "../src/app/small-window-server.js";
+import {
+  attachSessionEvidenceSnapshotHashes,
+  isSessionEvidenceProvenanceFollowUp,
+  loadSessionEvidenceCarryover
+} from "../src/app/unit-follow-up.js";
+import { createChatSemanticTaskProvider } from "../src/llm/chat-semantic-task-provider.js";
 
 test("single patch stat answers bind both values to one cited change, with shadow and off controls", async () => {
   const examples = [
@@ -1906,4 +1913,269 @@ test("ReactLoop blocks post-tool portal narrowing and zero-tool single-trait emb
   }, traitRuntime);
   assert.equal(traitCalls, 3);
   assert.equal(traitRes.payload.status, "completed");
+});
+
+test("data provenance follow-up carries historical session evidence and repairs direct_answer statistical rejections", async () => {
+  assert.equal(
+    isSessionEvidenceProvenanceFollowUp("近7天铂金及以上段位、2星阿狸的52906局有效对局样本是从哪来的？"),
+    true
+  );
+  assert.equal(
+    isSessionEvidenceProvenanceFollowUp("请查一下当前最新前四率最高的样本从哪来的"),
+    false
+  );
+
+  const cacheStore = new MemoryCacheStore();
+  const scope = "provenance-owner";
+  const conversationId = "provenance-chat";
+  const seasonContextId = "set19-live";
+  const now = Date.parse("2026-12-18T02:38:00.000Z");
+  const buildValue = {
+    type: "unit_build_rankings",
+    query: { unit: "DA_Ahri19", unitName: "阿狸", starLevel: [2], days: 7, rankFilter: ["PLATINUM", "EMERALD", "DIAMOND", "MASTER", "GRANDMASTER", "CHALLENGER"] },
+    cards: [{ title: "稳定核心", stats: { games: 52906, avg: 4.18, top4: 54.2, win: 12.6 } }]
+  };
+  const entry = {
+    evidenceId: "ev-ahri",
+    toolCallId: "tc-ahri",
+    toolName: "unit_builds",
+    type: "unit_build_rankings",
+    source: "metatft",
+    updatedAt: "2026-12-18T02:36:00.000Z",
+    value: buildValue,
+    metadata: { source: "metatft", updatedAt: "2026-12-18T02:36:00.000Z" }
+  };
+  entry.fingerprint = createHash("sha256").update(JSON.stringify({
+    toolName: entry.toolName, value: entry.value, metadata: entry.metadata
+  })).digest("hex");
+
+  cacheStore.addQueryEvent({
+    queryId: "q-turn-1",
+    input: "查查狐狸的历史战绩",
+    visitorScope: scope,
+    conversationId,
+    seasonContextId,
+    createdAt: "2026-12-18T02:36:13.000Z",
+    response: attachSessionEvidenceSnapshotHashes({
+      status: "completed",
+      answer: "近7天铂金及以上段位、2星阿狸共有52906局有效对局样本。",
+      evidenceIds: ["ev-ahri"],
+      evidence: [entry]
+    })
+  });
+  cacheStore.addQueryEvent({
+    queryId: "q-turn-2",
+    input: "前四率是怎么来的",
+    visitorScope: scope,
+    conversationId,
+    seasonContextId,
+    createdAt: "2026-12-18T02:37:04.000Z",
+    response: {
+      status: "completed",
+      answer: "前四率指进入前四名的对局比例。",
+      evidenceIds: [],
+      evidence: []
+    }
+  });
+
+  const carried = await loadSessionEvidenceCarryover({
+    input: "近7天铂金及以上段位、2星阿狸的52906局有效对局样本是从哪来的？",
+    historyQueryIds: ["q-turn-1", "q-turn-2"],
+    conversationId,
+    seasonContextId
+  }, { cacheStore }, scope, { now });
+  assert.equal(carried.length, 1);
+  assert.equal(carried[0].temporalStatus, "historical");
+  assert.equal(carried[0].metadata.sessionCarryover, true);
+  assert.equal(carried[0].metadata.provenanceFollowUp, true);
+  assert.equal(carried[0].metadata.originQueryId, "q-turn-1");
+
+  let calls = 0;
+  const runtime = createSmallWindowRuntime({
+    cacheStore,
+    reactNow: () => now,
+    reactDecisionProvider: async ({ state }) => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "finish",
+            answer: "这52906局有效对局样本来自 MetaTFT 统计数据。",
+            evidenceIds: [],
+            reasonCode: "direct_answer",
+            narrative: null
+          }
+        };
+      }
+      const carriedId = state.evidence.find((e) => e.metadata?.sessionCarryover)?.evidenceId;
+      assert.ok(carriedId, "expected carried historical evidenceId");
+      return {
+        action: {
+          schemaVersion: "react-action.v1",
+          type: "finish",
+          answer: "上一轮结果中的52906局对局记录来自 MetaTFT 7天铂金及以上段位、2星阿狸的历史快照。",
+          evidenceIds: [carriedId],
+          reasonCode: "sufficient_evidence",
+          narrative: null
+        }
+      };
+    }
+  });
+
+  const res = await handleReactChatRequest({
+    input: "近7天铂金及以上段位、2星阿狸的52906局有效对局样本是从哪来的？",
+    historyQueryIds: ["q-turn-1", "q-turn-2"],
+    conversationId,
+    seasonContextId,
+    locale: "zh-CN"
+  }, runtime, { visitor: { scope } });
+  assert.equal(calls, 2);
+  assert.equal(res.payload.status, "completed_with_warning");
+  assert.equal(res.payload.terminationReason, "completed");
+  assert.ok(res.payload.warnings.includes("direct_answer_evidence_repair_requested"));
+  assert.equal(res.payload.evidence[0].temporalStatus, "historical");
+
+  let standaloneCalls = 0;
+  const standaloneRuntime = createSmallWindowRuntime({
+    cacheStore: new MemoryCacheStore(),
+    reactDecisionProvider: async () => {
+      standaloneCalls += 1;
+      if (standaloneCalls === 1) {
+        return {
+          action: {
+            schemaVersion: "react-action.v1",
+            type: "finish",
+            answer: "52906局有效对局样本通常来自第三方对局统计。",
+            evidenceIds: [],
+            reasonCode: "direct_answer",
+            narrative: null
+          }
+        };
+      }
+      return {
+        action: {
+          schemaVersion: "react-action.v1",
+          type: "finish",
+          answer: "当前会话缺少该对局数字的原始查询记录，证据不足，无法核实该具体数字的来源。",
+          evidenceIds: [],
+          reasonCode: "insufficient_evidence",
+          narrative: null
+        }
+      };
+    }
+  });
+  const standaloneRes = await handleReactChatRequest({
+    input: "52906局有效对局样本是从哪来的？",
+    seasonContextId,
+    locale: "zh-CN"
+  }, standaloneRuntime);
+  assert.equal(standaloneCalls, 2);
+  assert.equal(standaloneRes.payload.terminationReason, "insufficient_evidence");
+  assert.ok(standaloneRes.payload.warnings.includes("direct_answer_evidence_repair_requested"));
+});
+
+test("createReactDecisionProvider allocates per-attempt timeout budget within bounded total cap", async () => {
+  const logs = [];
+  let fetchCalls = 0;
+  const provider = createReactDecisionProvider({
+    endpoint: "https://example.test/chat/completions",
+    model: "test-model",
+    timeoutMs: 90,
+    totalTimeoutMs: 220,
+    fetchImpl: async (_url, init) => {
+      fetchCalls += 1;
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 60);
+        init.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+        }, { once: true });
+      });
+      const content = fetchCalls === 1
+        ? '{"schemaVersion":"react-action.v1","type":"finish"'
+        : JSON.stringify({
+          schemaVersion: "react-action.v1",
+          type: "finish",
+          answer: "已完成回答。",
+          evidenceIds: [],
+          reasonCode: "direct_answer",
+          narrative: null
+        });
+      return { ok: true, json: async () => ({ choices: [{ message: { content } }] }) };
+    },
+    onRequestLog: (entry) => logs.push(entry)
+  });
+
+  const result = await provider({ state: { question: "重试超时窗口测试" }, toolCatalog: [] });
+  assert.equal(fetchCalls, 2);
+  assert.equal(result.action.type, "finish");
+  assert.equal(logs[0].status, "retry");
+  assert.equal(logs[1].status, "ok");
+
+  const externalAbort = new AbortController();
+  const cappedProvider = createReactDecisionProvider({
+    endpoint: "https://example.test/chat/completions",
+    model: "test-model",
+    timeoutMs: 80,
+    totalTimeoutMs: 110,
+    fetchImpl: async (_url, init) => {
+      return new Promise((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => {
+          reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+        }, { once: true });
+      });
+    }
+  });
+  setTimeout(() => externalAbort.abort(new Error("outer_abort")), 25);
+  await assert.rejects(
+    () => cappedProvider({ state: { question: "外部取消测试" }, toolCatalog: [] }, { signal: externalAbort.signal }),
+    /timed out after/u
+  );
+});
+
+test("createChatSemanticTaskProvider records configured model on ok and error request logs", async () => {
+  const logs = [];
+  const okProvider = createChatSemanticTaskProvider({
+    endpoint: "https://example.test/chat/completions",
+    model: "doubao-seed-2-0-mini-260428",
+    onRequestLog: (entry) => logs.push(entry),
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              schemaVersion: "turn-delta.v1",
+              dialogueAct: "continue",
+              taskRelation: "continue",
+              explicitTaskFrame: null,
+              entityOperations: [],
+              constraintOperations: [],
+              presentation: { requestedCount: null, pageDirection: null, avoidSeen: false, resultReference: null },
+              confidence: 0.9,
+              ambiguities: []
+            })
+          }
+        }],
+        usage: { prompt_tokens: 100, completion_tokens: 20 }
+      })
+    })
+  });
+  await okProvider({ schemaVersion: "turn-delta.v1", messages: [{ role: "user", content: "继续" }] });
+  assert.equal(logs[0].status, "ok");
+  assert.equal(logs[0].model, "doubao-seed-2-0-mini-260428");
+
+  const errProvider = createChatSemanticTaskProvider({
+    endpoint: "https://example.test/chat/completions",
+    model: "doubao-seed-2-0-mini-260428",
+    onRequestLog: (entry) => logs.push(entry),
+    fetchImpl: async () => ({ ok: false, status: 503, text: async () => "service unavailable" })
+  });
+  await assert.rejects(
+    () => errProvider({ schemaVersion: "turn-delta.v1", messages: [{ role: "user", content: "继续" }] }),
+    /HTTP 503/u
+  );
+  assert.equal(logs[1].status, "error");
+  assert.equal(logs[1].model, "doubao-seed-2-0-mini-260428");
 });

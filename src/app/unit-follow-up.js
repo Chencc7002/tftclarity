@@ -24,6 +24,8 @@ const CORE_BUILD_FOLLOW_UP = /^(?:那|那么|所以|它|他|她)(?:它|他|她)?
 const METRIC_JUDGEMENT = /^(?:(?:刚才|上面)的?)?\s*(?:(?<label>均名|平均名次|前四率|登顶率|吃鸡率)\s*)?(?<number>\d{1,3}(?:\.\d{1,2})?)(?<percent>[%％]?)\s*[,，]?\s*(?:其实|感觉|看起来)?(?:是不是|算不算|算是|已经|也)?(?:有点|太|很|挺|比较|偏|还|不)?(?:差|弱|低|高|强|不错|好)(?:了|的)?(?:吧|吗|啊|么)?[？?！!。]*$/u;
 const EXPLANATION_FOLLOW_UP = /(?:通俗(?:地|的)?(?:解释|讲|说)|简单(?:地|的)?(?:解释|讲|说)|解释一下|讲明白|说人话|什么意思|没看懂|看不懂|再(?:解释|讲|说|概括|总结)(?:一下)?|重新(?:解释|讲|说)(?:一下)?|in plain (?:language|terms)|explain (?:that|it|again)|what does (?:that|it) mean)/iu;
 const CURRENT_DATA_REQUEST = /(?:当前|现在|目前|最新|实时|今天|今日|本周|最近|这版本|胜率|前四率|登顶率|平均名次|选择率|出场率|样本数|场次|排名|排行|最优|最好|最高|最强|推荐|current|latest|today|recent|win\s*rate|top\s*4|pick\s*rate|ranking|best)/iu;
+const DATA_PROVENANCE_FOLLOW_UP = /(?:从哪(?:里|儿)?来的|哪(?:里|儿)来的|(?:数据|样本|对局|统计|口径|结果).{0,6}(?:来源|怎么来的|怎么统计|怎么算|出处)|来源是什么|where\s+do(?:es)?\s+(?:the\s+)?(?:data|samples?|stats?|numbers?)\s+come\s+from|(?:data|sample)\s+source)/iu;
+const PROVENANCE_DISQUALIFYING_REQUEST = /(?:当前|现在|目前|最新|实时|今天|今日|排名|排行|最优|最好|最高|最强|推荐|换成|改成|调整为|查一下|帮我查|current|latest|today|ranking|best|recommend)/iu;
 const list = (value) => Array.isArray(value) ? value : [];
 const unitId = (value) => typeof value === "string" ? value : value?.apiName ?? value?.characterId;
 
@@ -158,6 +160,14 @@ export function isSessionEvidenceExplanationFollowUp(input) {
     && text.length <= 240
     && EXPLANATION_FOLLOW_UP.test(text)
     && !CURRENT_DATA_REQUEST.test(text);
+}
+
+export function isSessionEvidenceProvenanceFollowUp(input) {
+  const text = String(input ?? "").trim();
+  return text.length > 0
+    && text.length <= 240
+    && DATA_PROVENANCE_FOLLOW_UP.test(text)
+    && !PROVENANCE_DISQUALIFYING_REQUEST.test(text);
 }
 
 function canonicalJsonValue(value) {
@@ -387,12 +397,26 @@ export async function loadSessionEvidenceCarryover(request, runtime, scope, opti
   const assessment = !options.refresh && runtime.sessionMetricReviewMode !== "off"
     && EQUIPMENT_ASSESSMENT.exec(String(request.input ?? "").trim())?.groups;
   const review = metric || assessment;
-  if (!review && !isSessionEvidenceExplanationFollowUp(request.input)) return [];
+  const provenance = !options.refresh && !review && isSessionEvidenceProvenanceFollowUp(request.input);
+  if (!review && !provenance && !isSessionEvidenceExplanationFollowUp(request.input)) return [];
   const historyRequest = review ? { ...request, historyQueryIds: (request.historyQueryIds ?? []).slice(-1) } : request;
   const records = await loadFollowUpRecords(historyRequest, runtime, scope, options.now ?? Date.now());
-  let record = records
+  const usableRecords = records
     .filter((candidate) => usable(candidate.response))
-    .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))[0];
+    .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
+  let record;
+  if (provenance) {
+    const citedRecords = usableRecords.filter((candidate) => list(candidate.response.evidenceIds).length > 0);
+    const quotedNumbers = String(request.input ?? "").match(/\b\d{3,}\b/gu) ?? [];
+    record = (quotedNumbers.length
+      ? citedRecords.find((candidate) => {
+        const serialized = `${String(candidate.response?.answer ?? "")}\n${JSON.stringify(candidate.response?.evidence ?? [])}`;
+        return quotedNumbers.some((token) => serialized.includes(token));
+      })
+      : null) ?? citedRecords[0];
+  } else {
+    record = usableRecords[0];
+  }
   if (!record) return [];
 
   const displayedAnswer = String(record.response.answer ?? "");
@@ -451,6 +475,7 @@ export async function loadSessionEvidenceCarryover(request, runtime, scope, opti
         sessionCarryover: true,
         ...(metric ? { quotedMetric } : {}),
         ...(assessment ? { equipmentAssessment: true } : {}),
+        ...(provenance ? { provenanceFollowUp: true } : {}),
         ...(reviewField ? { reviewField } : {}),
         originQueryId: record.queryId,
         originEvidenceId: entry.evidenceId,
